@@ -1,0 +1,18 @@
+## .NET / Visual Studio build artifacts
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+publish/
+artifacts/
+TestResults/
+
+## FreezeGuard runtime state & temporary files
+journal.json
+journal.json.tmp
+history.jsonl

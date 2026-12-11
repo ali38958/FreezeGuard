@@ -1,0 +1,20 @@
+{
+  "globalMode": "Balanced",
+  "dryRun": false,
+  "enableForegroundBoost": true,
+  "enableHeadroomPrompt": true,
+  "thresholds": {
+    "calmSampleIntervalMs": 2000,
+    "alertSampleIntervalMs": 500,
+    "probeSleepMs": 50,
+    "cpuAlertPercent": 85.0,
+    "minAvailableRamPercent": 15.0,
+    "maxOvershootMs": 50.0,
+    "sustainedAlertSeconds": 3.0,
+    "calmRestoreSeconds": 15.0,
+    "backgroundHogCpuPercent": 25.0,
+    "foregroundSaturationCpuPercent": 85.0,
+    "rescueMaxSuspendSeconds": 30
+  },
+  "appProfiles": {}
+}

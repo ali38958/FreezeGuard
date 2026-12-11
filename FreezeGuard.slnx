@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FreezeGuard.App/FreezeGuard.App.csproj" />
+    <Project Path="src/FreezeGuard.Core/FreezeGuard.Core.csproj" />
+    <Project Path="src/FreezeGuard.Engine/FreezeGuard.Engine.csproj" />
+    <Project Path="src/FreezeGuard.Simulators/FreezeGuard.Simulators.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FreezeGuard.Tests/FreezeGuard.Tests.csproj" />
+  </Folder>
+</Solution>

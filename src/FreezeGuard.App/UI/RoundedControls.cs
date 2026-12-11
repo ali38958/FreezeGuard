@@ -39,11 +39,17 @@ internal sealed class GlassCardPanel : Panel
         HeaderRightFlow = new FlowLayoutPanel
         {
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Location = new Point(Width - 260, 10)
+            Size = new Size(0, 28),
+            MinimumSize = Size.Empty,
+            MaximumSize = Size.Empty,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left,
+            Location = new Point(Math.Max(160, Width - 260), 7)
         };
 
         BodyPanel = new Panel
@@ -53,11 +59,12 @@ internal sealed class GlassCardPanel : Panel
             Padding = new Padding(0, 4, 0, 0)
         };
 
-        Controls.Add(HeaderRightFlow);
         Controls.Add(BodyPanel);
+        Controls.Add(HeaderRightFlow);
 
         Resize += (_, _) => RepositionRightSlot();
         Layout += (_, _) => RepositionRightSlot();
+        HeaderRightFlow.SizeChanged += (_, _) => RepositionRightSlot();
     }
 
     private void RepositionRightSlot()
@@ -68,7 +75,12 @@ internal sealed class GlassCardPanel : Panel
             return;
         }
         HeaderRightFlow.Visible = true;
-        HeaderRightFlow.Location = new Point(Math.Max(180, Width - HeaderRightFlow.Width - 14), 10);
+        int headerHeight = Math.Max(42, HeaderRightFlow.Height + 12);
+        int y = Math.Max(5, (headerHeight - HeaderRightFlow.Height) / 2);
+        HeaderRightFlow.Location = new Point(Math.Max(160, Width - HeaderRightFlow.Width - 14), y);
+        int requiredTop = headerHeight + 5;
+        if (Padding.Top != requiredTop)
+            Padding = new Padding(14, requiredTop, 14, 12);
     }
 
     public void RefreshTheme()
@@ -97,8 +109,9 @@ internal sealed class GlassCardPanel : Panel
         g.DrawPath(border, path);
 
         // Subtle divider line below card header
+        int divY = Math.Max(rect.Y + 42, Padding.Top - 5);
         using var divPen = new Pen(DarkTheme.GridLine, 1f);
-        g.DrawLine(divPen, rect.X + 12, rect.Y + 42, rect.Right - 12, rect.Y + 42);
+        g.DrawLine(divPen, rect.X + 12, divY, rect.Right - 12, divY);
 
         int textX = rect.X + 14;
         if (HeaderGlyph.HasValue)

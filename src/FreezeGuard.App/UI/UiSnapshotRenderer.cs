@@ -78,6 +78,7 @@ internal static class UiSnapshotRenderer
             form.SelectPage(i);
             form.RenderTickState(sampleState);
             Application.DoEvents();
+            AssertNoCardHeaderOverlap(form);
             CaptureControlToPng(form, Path.Combine(outputDir, $"{tabNames[i]}.png"));
         }
 
@@ -128,6 +129,23 @@ internal static class UiSnapshotRenderer
         using var bmp = new Bitmap(control.Width, control.Height);
         control.DrawToBitmap(bmp, new Rectangle(0, 0, control.Width, control.Height));
         bmp.Save(pngPath, ImageFormat.Png);
+    }
+
+    private static void AssertNoCardHeaderOverlap(Control root)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (c is GlassCardPanel card && card.Visible && card.HeaderRightFlow.Visible)
+            {
+                if (card.HeaderRightFlow.Height > 44 || card.HeaderRightFlow.Bounds.IntersectsWith(card.BodyPanel.Bounds))
+                {
+                    throw new InvalidOperationException(
+                        $"GlassCardPanel '{card.HeaderTitle}' header slot ({card.HeaderRightFlow.Bounds}) overlaps or exceeds body ({card.BodyPanel.Bounds}).");
+                }
+            }
+            if (c.HasChildren)
+                AssertNoCardHeaderOverlap(c);
+        }
     }
 
     private static EngineTickState BuildSyntheticSnapshotState(FreezeGuardHost host)

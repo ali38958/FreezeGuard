@@ -1,18 +1,18 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using FreezeGuard.Core.Contracts;
 
 namespace FreezeGuard.App.UI;
 
 /// <summary>
-/// Non-stealing floating bottom-right actionable toast notification.
-/// Allows the user to click [Undo], [Never Touch App], [Open Hang Doctor], or [Enable Live Protection] directly.
+/// Non-stealing floating bottom-right actionable toast notification styled to match the midnight-indigo glass UI.
 /// </summary>
 internal sealed class ActionToastForm : Form
 {
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private readonly System.Windows.Forms.Timer _autoCloseTimer;
-    private int _ticksRemaining = 17; // ~8.5 seconds at 500ms interval
+    private int _ticksRemaining = 17;
 
     protected override bool ShowWithoutActivation => true;
 
@@ -39,11 +39,11 @@ internal sealed class ActionToastForm : Form
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
-        Size = new Size(390, 140);
+        Size = new Size(396, 144);
         BackColor = DarkTheme.BgCard;
         ForeColor = DarkTheme.TextPrimary;
         Font = DarkTheme.FontBody;
-        Padding = new Padding(14, 10, 14, 10);
+        DarkTheme.EnableDoubleBuffering(this);
 
         Color accent = request.Kind switch
         {
@@ -55,10 +55,14 @@ internal sealed class ActionToastForm : Form
 
         Paint += (_, e) =>
         {
-            using var borderPen = new Pen(DarkTheme.BorderSubtle, 1.5f);
-            e.Graphics.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var bg = new LinearGradientBrush(ClientRectangle, DarkTheme.BgCard, DarkTheme.BgSidebar, LinearGradientMode.Vertical);
+            g.FillRectangle(bg, ClientRectangle);
+            using var borderPen = new Pen(DarkTheme.BlendColor(DarkTheme.BorderSubtle, accent, 0.45), 1.5f);
+            g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
             using var stripBrush = new SolidBrush(accent);
-            e.Graphics.FillRectangle(stripBrush, 0, 0, 5, Height);
+            g.FillRectangle(stripBrush, 0, 0, 5, Height);
         };
 
         var lblTitle = new Label
@@ -66,15 +70,16 @@ internal sealed class ActionToastForm : Form
             Text = request.Title,
             Font = DarkTheme.FontBodyBold,
             ForeColor = accent,
-            Location = new Point(16, 10),
-            Size = new Size(330, 22),
+            BackColor = Color.Transparent,
+            Location = new Point(16, 12),
+            Size = new Size(336, 22),
             UseMnemonic = false
         };
 
         var btnCloseX = new Button
         {
             Text = "✕",
-            Location = new Point(354, 8),
+            Location = new Point(358, 8),
             Size = new Size(26, 24),
             FlatStyle = FlatStyle.Flat,
             BackColor = DarkTheme.BgCard,
@@ -89,16 +94,17 @@ internal sealed class ActionToastForm : Form
         {
             Text = request.Body,
             ForeColor = DarkTheme.TextPrimary,
+            BackColor = Color.Transparent,
             Font = DarkTheme.FontSmall,
-            Location = new Point(16, 34),
-            Size = new Size(360, 48),
+            Location = new Point(16, 36),
+            Size = new Size(364, 48),
             UseMnemonic = false
         };
 
         var btnBar = new FlowLayoutPanel
         {
-            Location = new Point(16, 92),
-            Size = new Size(362, 36),
+            Location = new Point(16, 94),
+            Size = new Size(366, 36),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent
@@ -106,16 +112,16 @@ internal sealed class ActionToastForm : Form
 
         if (request.Kind == ToastKind.Mitigation)
         {
-            var bUndo = DarkTheme.CreateButton("Undo", DarkTheme.Indigo, 84, 30);
-            bUndo.Margin = new Padding(0, 3, 8, 0);
+            var bUndo = new PillButton("Undo", 86, 30) { Margin = new Padding(0, 2, 8, 0) };
+            bUndo.SetGradientStyle(DarkTheme.Indigo, Color.FromArgb(67, 56, 202), Color.FromArgb(129, 140, 248));
             bUndo.Click += (_, _) => { onUndo(request); Close(); };
 
-            var bNever = DarkTheme.CreateButton("Never Touch", Color.FromArgb(71, 85, 105), 118, 30);
-            bNever.Margin = new Padding(0, 3, 8, 0);
+            var bNever = DarkTheme.CreateButton("Never Touch", Color.FromArgb(46, 61, 94), 118, 30);
+            bNever.Margin = new Padding(0, 2, 8, 0);
             bNever.Click += (_, _) => { onNeverTouch(request); Close(); };
 
-            var bDismiss = DarkTheme.CreateButton("Dismiss", Color.FromArgb(51, 65, 85), 84, 30);
-            bDismiss.Margin = new Padding(0, 3, 0, 0);
+            var bDismiss = DarkTheme.CreateButton("Dismiss", Color.FromArgb(35, 48, 76), 84, 30);
+            bDismiss.Margin = new Padding(0, 2, 0, 0);
             bDismiss.Click += (_, _) => Close();
 
             btnBar.Controls.AddRange([bUndo, bNever, bDismiss]);
@@ -123,11 +129,11 @@ internal sealed class ActionToastForm : Form
         else if (request.Kind == ToastKind.Hang)
         {
             var bOpen = DarkTheme.CreateButton("Open Hang Doctor", DarkTheme.CoralRed, 152, 30);
-            bOpen.Margin = new Padding(0, 3, 8, 0);
+            bOpen.Margin = new Padding(0, 2, 8, 0);
             bOpen.Click += (_, _) => { onOpenHangDoctor(); Close(); };
 
-            var bDismiss = DarkTheme.CreateButton("Dismiss", Color.FromArgb(51, 65, 85), 88, 30);
-            bDismiss.Margin = new Padding(0, 3, 0, 0);
+            var bDismiss = DarkTheme.CreateButton("Dismiss", Color.FromArgb(35, 48, 76), 88, 30);
+            bDismiss.Margin = new Padding(0, 2, 0, 0);
             bDismiss.Click += (_, _) => Close();
 
             btnBar.Controls.AddRange([bOpen, bDismiss]);
@@ -135,11 +141,11 @@ internal sealed class ActionToastForm : Form
         else if (request.Kind == ToastKind.Headroom)
         {
             var bReserve = DarkTheme.CreateButton("Leave 1 Core Free", DarkTheme.Amber, 150, 30);
-            bReserve.Margin = new Padding(0, 3, 8, 0);
+            bReserve.Margin = new Padding(0, 2, 8, 0);
             bReserve.Click += (_, _) => { onApproveHeadroom(); Close(); };
 
-            var bDismiss = DarkTheme.CreateButton("Dismiss", Color.FromArgb(51, 65, 85), 88, 30);
-            bDismiss.Margin = new Padding(0, 3, 0, 0);
+            var bDismiss = DarkTheme.CreateButton("Dismiss", Color.FromArgb(35, 48, 76), 88, 30);
+            bDismiss.Margin = new Padding(0, 2, 0, 0);
             bDismiss.Click += (_, _) => Close();
 
             btnBar.Controls.AddRange([bReserve, bDismiss]);
@@ -147,19 +153,19 @@ internal sealed class ActionToastForm : Form
         else if (request.Kind == ToastKind.Learning)
         {
             var bEnable = DarkTheme.CreateButton("Enable Live Protection", DarkTheme.Emerald, 175, 30);
-            bEnable.Margin = new Padding(0, 3, 8, 0);
+            bEnable.Margin = new Padding(0, 2, 8, 0);
             bEnable.Click += (_, _) => { onEnableLiveProtection(); Close(); };
 
             var bReview = DarkTheme.CreateButton("Review", DarkTheme.Indigo, 84, 30);
-            bReview.Margin = new Padding(0, 3, 0, 0);
+            bReview.Margin = new Padding(0, 2, 0, 0);
             bReview.Click += (_, _) => { onOpenDashboard(); Close(); };
 
             btnBar.Controls.AddRange([bEnable, bReview]);
         }
         else
         {
-            var bOk = DarkTheme.CreateButton("OK", Color.FromArgb(51, 65, 85), 84, 30);
-            bOk.Margin = new Padding(0, 3, 0, 0);
+            var bOk = DarkTheme.CreateButton("OK", Color.FromArgb(46, 61, 94), 84, 30);
+            bOk.Margin = new Padding(0, 2, 0, 0);
             bOk.Click += (_, _) => Close();
             btnBar.Controls.Add(bOk);
         }

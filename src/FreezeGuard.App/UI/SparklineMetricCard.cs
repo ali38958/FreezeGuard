@@ -5,7 +5,8 @@ using System.Windows.Forms;
 namespace FreezeGuard.App.UI;
 
 /// <summary>
-/// Double-buffered telemetry card with live antialiased 60-sample sparkline and optional threshold line.
+/// Glowing glassmorphic telemetry card with frosted vector icon badge, bold primary metric,
+/// subtitle, and full-width antialiased bottom sparkline.
 /// </summary>
 internal sealed class SparklineMetricCard : Control
 {
@@ -16,6 +17,8 @@ internal sealed class SparklineMetricCard : Control
     public string PrimaryValueText { get; set; } = "0.0%";
     public string SubtitleText { get; set; } = string.Empty;
     public Color AccentColor { get; set; } = DarkTheme.Emerald;
+    public Color CardTintColor { get; set; } = DarkTheme.BlueGlow;
+    public AppGlyph CardGlyph { get; set; } = AppGlyph.CpuChip;
     public double MaxScaleValue { get; set; } = 100.0;
     public double? ThresholdLineValue { get; set; }
     public bool AutoScaleMax { get; set; }
@@ -26,10 +29,11 @@ internal sealed class SparklineMetricCard : Control
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.UserPaint |
             ControlStyles.OptimizedDoubleBuffer |
-            ControlStyles.ResizeRedraw,
+            ControlStyles.ResizeRedraw |
+            ControlStyles.SupportsTransparentBackColor,
             true);
-        BackColor = DarkTheme.BgCanvas;
-        Height = 122;
+        BackColor = Color.Transparent;
+        Height = 132;
         Margin = new Padding(6);
     }
 
@@ -51,47 +55,83 @@ internal sealed class SparklineMetricCard : Control
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(DarkTheme.BgCanvas);
 
         var rect = new Rectangle(1, 1, Width - 3, Height - 3);
-        if (rect.Width <= 10 || rect.Height <= 10)
+        if (rect.Width <= 20 || rect.Height <= 20)
             return;
 
-        using var cardPath = DarkTheme.CreateRoundedRect(rect, 8);
-        using var cardBrush = new SolidBrush(DarkTheme.BgCard);
-        using var borderPen = new Pen(DarkTheme.BorderSubtle, 1f);
+        Color glowAccent = AccentColor;
+        Color cardTop = DarkTheme.BlendColor(DarkTheme.BgCard, glowAccent, DarkTheme.IsLight ? 0.05 : 0.08);
+        Color cardBot = DarkTheme.BgCard;
+        Color borderCol = DarkTheme.BlendColor(DarkTheme.BorderSubtle, glowAccent, DarkTheme.IsLight ? 0.32 : 0.42);
+
+        using var cardPath = DarkTheme.CreateRoundedRect(rect, 12);
+        using var cardBrush = new LinearGradientBrush(rect, cardTop, cardBot, LinearGradientMode.Vertical);
+        using var borderPen = new Pen(borderCol, 1.1f);
         g.FillPath(cardBrush, cardPath);
         g.DrawPath(borderPen, cardPath);
 
-        using var stripBrush = new SolidBrush(AccentColor);
-        g.FillRectangle(stripBrush, new Rectangle(rect.X, rect.Y + 10, 3, 28));
+        // Frosted rounded icon square on the left
+        var iconBox = new Rectangle(rect.X + 12, rect.Y + 18, 40, 40);
+        using var iconPath = DarkTheme.CreateRoundedRect(iconBox, 10);
+        using var iconBg = new SolidBrush(DarkTheme.BlendColor(DarkTheme.BgCard, glowAccent, DarkTheme.IsLight ? 0.14 : 0.20));
+        using var iconRim = new Pen(DarkTheme.BlendColor(DarkTheme.BorderSubtle, glowAccent, 0.45), 1f);
+        g.FillPath(iconBg, iconPath);
+        g.DrawPath(iconRim, iconPath);
+
+        VectorIcons.DrawGlyph(
+            g,
+            CardGlyph,
+            new RectangleF(iconBox.X + 8, iconBox.Y + 8, 24, 24),
+            glowAccent,
+            1.7f);
+
+        // Title, metric value, subtitle to the right of icon badge
+        int textX = iconBox.Right + 10;
+        int textW = Math.Max(40, rect.Right - textX - 8);
 
         TextRenderer.DrawText(
             g,
             MetricTitle,
             DarkTheme.FontSmall,
-            new Point(rect.X + 14, rect.Y + 10),
+            new Rectangle(textX, rect.Y + 14, textW, 16),
             DarkTheme.TextSecondary,
-            TextFormatFlags.NoPrefix);
+            TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
 
-        TextRenderer.DrawText(
-            g,
-            PrimaryValueText,
-            DarkTheme.FontMetricValue,
-            new Point(rect.X + 12, rect.Y + 26),
-            DarkTheme.TextPrimary,
-            TextFormatFlags.NoPrefix);
+        Font valueFont = DarkTheme.FontMetricValue;
+        var valSize = TextRenderer.MeasureText(PrimaryValueText, valueFont, Size.Empty, TextFormatFlags.NoPrefix);
+        Font? tempValFont = null;
+        if (valSize.Width > textW)
+        {
+            tempValFont = new Font("Segoe UI Semibold", 15.0f, FontStyle.Bold);
+            valueFont = tempValFont;
+        }
+        try
+        {
+            TextRenderer.DrawText(
+                g,
+                PrimaryValueText,
+                valueFont,
+                new Rectangle(textX - 1, rect.Y + 30, textW, 30),
+                DarkTheme.TextPrimary,
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+        }
+        finally
+        {
+            tempValFont?.Dispose();
+        }
 
         TextRenderer.DrawText(
             g,
             SubtitleText,
             DarkTheme.FontSmall,
-            new Point(rect.X + 14, rect.Y + 60),
+            new Rectangle(textX, rect.Y + 62, textW, 16),
             DarkTheme.TextMuted,
-            TextFormatFlags.NoPrefix);
+            TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
 
-        var chartRect = new Rectangle(rect.X + 12, rect.Y + 78, rect.Width - 24, rect.Height - 88);
-        if (chartRect.Height < 14 || chartRect.Width < 20 || _samples.Count < 2)
+        // Full-width bottom sparkline clipped cleanly inside card radius
+        var chartRect = new Rectangle(rect.X + 8, rect.Y + 86, rect.Width - 16, rect.Height - 94);
+        if (chartRect.Height < 14 || chartRect.Width < 30 || _samples.Count < 2)
             return;
 
         var arr = _samples.ToArray();
@@ -108,7 +148,7 @@ internal sealed class SparklineMetricCard : Control
         if (ThresholdLineValue.HasValue && ThresholdLineValue.Value > 0 && ThresholdLineValue.Value <= maxScale)
         {
             float ty = chartRect.Bottom - (float)(ThresholdLineValue.Value / maxScale * chartRect.Height);
-            using var dashPen = new Pen(Color.FromArgb(110, AccentColor), 1f) { DashStyle = DashStyle.Dash };
+            using var dashPen = new Pen(Color.FromArgb(65, glowAccent), 1f) { DashStyle = DashStyle.Dash };
             g.DrawLine(dashPen, chartRect.Left, ty, chartRect.Right, ty);
         }
 
@@ -131,12 +171,14 @@ internal sealed class SparklineMetricCard : Control
 
         using var gradBrush = new LinearGradientBrush(
             new Rectangle(chartRect.X, chartRect.Y - 2, chartRect.Width, chartRect.Height + 4),
-            Color.FromArgb(85, AccentColor),
-            Color.FromArgb(8, AccentColor),
+            Color.FromArgb(95, glowAccent),
+            Color.FromArgb(4, glowAccent),
             LinearGradientMode.Vertical);
         g.FillPath(gradBrush, fillPath);
 
-        using var linePen = new Pen(AccentColor, 1.8f) { LineJoin = LineJoin.Round };
+        using var glowPen = new Pen(Color.FromArgb(65, glowAccent), 4.0f) { LineJoin = LineJoin.Round };
+        using var linePen = new Pen(glowAccent, 1.8f) { LineJoin = LineJoin.Round };
+        g.DrawLines(glowPen, pts);
         g.DrawLines(linePen, pts);
     }
 }

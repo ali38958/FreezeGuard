@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using FreezeGuard.Core.Configuration;
 using FreezeGuard.Core.Contracts;
@@ -13,13 +14,9 @@ using FreezeGuard.Simulators;
 namespace FreezeGuard.App.UI;
 
 /// <summary>
-/// Member 4: Fluent Dark/Light Telemetry Dashboard with 6 integrated views:
-/// 0) Live Monitor (with 1-click Undo / Never Touch),
-/// 1) Impact &amp; Safety (Impact Receipt, Smart Suggestions, Reversible Safety Shield, Active Modifications),
-/// 2) Hang Doctor &amp; Rescue (WCT trace + Plain-English HangAdvice + 30s max Rescue),
-/// 3) Profiles &amp; Settings (App Profiles, Thresholds, Startup, Context, Panic Hotkey, Quiet Hours, Theme),
-/// 4) History &amp; Timeline (Episode + Action Audit + CSV export),
-/// 5) Test Lab &amp; Benchmark.
+/// Member 4: Modern Midnight-Indigo / Daylight Fluent Telemetry Dashboard with 6 integrated views:
+/// 0) Live Monitor (Searchable Processes with OS Icons &amp; Guard Status Pills + Action Log with Dots, 1-Click Undo &amp; Footer Link),
+/// 1) Impact &amp; Safety, 2) Hang Doctor &amp; Rescue, 3) Profiles &amp; Settings, 4) History &amp; Timeline, 5) Test Lab &amp; Benchmark.
 /// </summary>
 internal sealed class MainDashboardForm : Form
 {
@@ -34,30 +31,30 @@ internal sealed class MainDashboardForm : Form
     private Panel _headerPanel = null!;
     private Panel _sidebarPanel = null!;
     private Panel _contentHost = null!;
-    private readonly List<(Panel Outer, Panel Body, Label Title)> _sectionCards = [];
+    private Panel _panicCard = null!;
+    private readonly List<GlassCardPanel> _glassCards = [];
 
     // Header controls
-    private Label _lblBrand = null!;
-    private Label _lblStatePill = null!;
-    private Label _lblContextPill = null!;
+    private PillBadgeLabel _pillState = null!;
+    private PillBadgeLabel _pillContext = null!;
     private ComboBox _cmbGlobalMode = null!;
     private CheckBox _chkPause = null!;
     private CheckBox _chkDryRun = null!;
     private CheckBox _chkFgBoost = null!;
-    private Button _btnRestoreAll = null!;
+    private PillButton _btnRestoreAll = null!;
 
     // Dynamic contextual banners
     private Panel _bannerLearning = null!;
     private Label _lblLearningText = null!;
-    private Button _btnLearningEnable = null!;
-    private Button _btnLearningDryRun = null!;
+    private PillButton _btnLearningEnable = null!;
+    private PillButton _btnLearningDryRun = null!;
     private Panel _bannerHeadroom = null!;
     private Label _lblHeadroomText = null!;
     private Panel _bannerRescue = null!;
     private Label _lblRescueText = null!;
 
     // Sidebar navigation & pages
-    private readonly Button[] _navButtons = new Button[6];
+    private readonly PillButton[] _navButtons = new PillButton[6];
     private readonly Panel[] _pages = new Panel[6];
     private int _activePageIndex;
     private bool _suppressControlEvents;
@@ -68,17 +65,23 @@ internal sealed class MainDashboardForm : Form
     private SparklineMetricCard _cardRam = null!;
     private SparklineMetricCard _cardOvershoot = null!;
     private SparklineMetricCard _cardMitigations = null!;
+    private SearchBoxControl _searchProcesses = null!;
     private DataGridView _gridProcesses = null!;
     private DataGridView _gridLiveActions = null!;
+    private Panel _actionFooterPanel = null!;
+    private Label _lblActionFooterCount = null!;
+    private LinkLabel _lnkFullHistory = null!;
+    private EngineTickState? _latestRenderedState;
+    private IReadOnlyList<ProcessSample> _latestProcesses = [];
 
     // Page 1: Impact & Safety
     private Label _lblImpactHeadline = null!;
     private Label _lblImpactGridStats = null!;
-    private Button _btnProvePc = null!;
+    private PillButton _btnProvePc = null!;
     private DataGridView _gridSuggestions = null!;
     private Label _lblSafetyBadge = null!;
     private DataGridView _gridActiveMods = null!;
-    private TextBox _txtProtectedFilter = null!;
+    private SearchBoxControl _searchProtected = null!;
     private ListBox _listProtectedCatalog = null!;
 
     // Page 2: Hang Doctor & Rescue
@@ -121,7 +124,7 @@ internal sealed class MainDashboardForm : Form
     private NumericUpDown _numCpuBombSec = null!;
     private NumericUpDown _numMemBombMb = null!;
     private NumericUpDown _numMemBombSec = null!;
-    private Button _btnRunBenchmark = null!;
+    private PillButton _btnRunBenchmark = null!;
     private TextBox _txtLabConsole = null!;
 
     public bool AllowTrueClose { get; set; }
@@ -134,8 +137,8 @@ internal sealed class MainDashboardForm : Form
         DarkTheme.SetLightMode(_host.ConfigStore.Current.LightTheme);
 
         Text = "FreezeGuard — Windows Responsiveness Guardian";
-        Size = new Size(1310, 840);
-        MinimumSize = new Size(1100, 720);
+        Size = new Size(1320, 845);
+        MinimumSize = new Size(1120, 725);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = DarkTheme.BgCanvas;
         ForeColor = DarkTheme.TextPrimary;
@@ -233,9 +236,7 @@ internal sealed class MainDashboardForm : Form
         if (!IsHandleCreated) return;
         bool shouldEnable = _host.ConfigStore.Current.PanicHotkeyEnabled;
         if (shouldEnable && !_hotkeyRegistered)
-        {
             _hotkeyRegistered = Win32Helpers.RegisterPanicHotkey(Handle, PANIC_HOTKEY_ID);
-        }
         else if (!shouldEnable && _hotkeyRegistered)
         {
             Win32Helpers.UnregisterPanicHotkey(Handle, PANIC_HOTKEY_ID);
@@ -245,47 +246,43 @@ internal sealed class MainDashboardForm : Form
 
     private void InitializeLayout()
     {
-        // 1. Top Command Header
+        // 1. Top Command Header with Brand Emblem + Status Pills + Controls
         _headerPanel = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 60,
+            Height = 68,
             BackColor = DarkTheme.BgHeader,
-            Padding = new Padding(18, 10, 18, 10)
+            Padding = new Padding(16, 10, 18, 10)
+        };
+        DarkTheme.EnableDoubleBuffering(_headerPanel);
+        _headerPanel.Paint += (_, e) => PaintHeaderBackground(e.Graphics, _headerPanel.ClientRectangle);
+
+        var brandPanel = new Panel
+        {
+            Location = new Point(16, 10),
+            Size = new Size(270, 48),
+            BackColor = Color.Transparent
+        };
+        brandPanel.Paint += (_, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            VectorIcons.DrawBrandLogo(g, new Rectangle(2, 4, 38, 40));
+
+            TextRenderer.DrawText(g, "Freeze", DarkTheme.FontTitle, new Point(46, 3), DarkTheme.TextPrimary, TextFormatFlags.NoPrefix);
+            var wFreeze = TextRenderer.MeasureText("Freeze", DarkTheme.FontTitle, Size.Empty, TextFormatFlags.NoPadding).Width;
+            TextRenderer.DrawText(g, "Guard", DarkTheme.FontTitle, new Point(46 + wFreeze - 1, 3), DarkTheme.BlueGlow, TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "Keep your system smooth & responsive", DarkTheme.FontSmall, new Point(47, 29), DarkTheme.TextMuted, TextFormatFlags.NoPrefix);
         };
 
-        _lblBrand = new Label
+        _pillState = new PillBadgeLabel("CALM • 2000ms", width: 168, height: 32) { Location = new Point(292, 18) };
+        _pillContext = new PillBadgeLabel("Context: Work", width: 126, height: 32)
         {
-            Text = "FREEZEGUARD",
-            Font = DarkTheme.FontTitle,
-            ForeColor = DarkTheme.TextPrimary,
-            Location = new Point(18, 16),
-            AutoSize = true
+            Location = new Point(468, 18),
+            ShowDot = false,
+            Font = DarkTheme.FontBody
         };
-
-        _lblStatePill = new Label
-        {
-            Text = "● CALM • 2000 ms",
-            Font = DarkTheme.FontBodyBold,
-            ForeColor = DarkTheme.Emerald,
-            BackColor = BlendColor(DarkTheme.BgHeader, DarkTheme.Emerald, 0.16),
-            Tag = "semantic",
-            TextAlign = ContentAlignment.MiddleCenter,
-            Location = new Point(168, 15),
-            Size = new Size(185, 30)
-        };
-
-        _lblContextPill = new Label
-        {
-            Text = "Context: Work",
-            Font = DarkTheme.FontSmall,
-            ForeColor = DarkTheme.SkyCyan,
-            BackColor = DarkTheme.BgCardElevated,
-            Tag = "semantic",
-            TextAlign = ContentAlignment.MiddleCenter,
-            Location = new Point(362, 17),
-            Size = new Size(118, 26)
-        };
+        _pillContext.UpdateBadge("Context: Work", DarkTheme.SkyCyan, showDot: false, customFill: DarkTheme.BgCardElevated);
 
         var headerRight = new FlowLayoutPanel
         {
@@ -293,7 +290,7 @@ internal sealed class MainDashboardForm : Form
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            Padding = new Padding(0, 3, 0, 0),
+            Padding = new Padding(0, 7, 0, 0),
             BackColor = Color.Transparent
         };
 
@@ -303,19 +300,17 @@ internal sealed class MainDashboardForm : Form
             ForeColor = DarkTheme.TextSecondary,
             Tag = "secondary",
             AutoSize = true,
-            Margin = new Padding(6, 8, 4, 0)
+            Margin = new Padding(4, 8, 4, 0)
         };
 
         _cmbGlobalMode = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
             Width = 104,
-            BackColor = DarkTheme.BgCardElevated,
-            ForeColor = DarkTheme.TextPrimary,
-            FlatStyle = FlatStyle.Flat,
-            Margin = new Padding(0, 4, 12, 0)
+            Margin = new Padding(0, 4, 10, 0)
         };
         _cmbGlobalMode.Items.AddRange(["Light", "Balanced", "Aggressive"]);
+        DarkTheme.StyleComboBox(_cmbGlobalMode);
         _cmbGlobalMode.SelectedIndexChanged += (_, _) =>
         {
             if (_suppressControlEvents || _cmbGlobalMode.SelectedIndex < 0) return;
@@ -323,51 +318,44 @@ internal sealed class MainDashboardForm : Form
         };
 
         _chkPause = CreateHeaderCheck("Pause");
-        _chkPause.CheckedChanged += (_, _) =>
-        {
-            if (_suppressControlEvents) return;
-            _host.SetPaused(_chkPause.Checked);
-        };
+        _chkPause.CheckedChanged += (_, _) => { if (!_suppressControlEvents) _host.SetPaused(_chkPause.Checked); };
 
         _chkDryRun = CreateHeaderCheck("Dry-Run");
-        _chkDryRun.CheckedChanged += (_, _) =>
-        {
-            if (_suppressControlEvents) return;
-            _host.SetDryRun(_chkDryRun.Checked);
-        };
+        _chkDryRun.CheckedChanged += (_, _) => { if (!_suppressControlEvents) _host.SetDryRun(_chkDryRun.Checked); };
 
         _chkFgBoost = CreateHeaderCheck("FG Boost");
-        _chkFgBoost.CheckedChanged += (_, _) =>
-        {
-            if (_suppressControlEvents) return;
-            _host.SetForegroundBoost(_chkFgBoost.Checked);
-        };
+        _chkFgBoost.CheckedChanged += (_, _) => { if (!_suppressControlEvents) _host.SetForegroundBoost(_chkFgBoost.Checked); };
 
-        _btnRestoreAll = DarkTheme.CreateButton("Restore All (0)", Color.FromArgb(51, 65, 85), width: 138, height: 32);
-        _btnRestoreAll.Margin = new Padding(10, 1, 0, 0);
+        _btnRestoreAll = new PillButton("Restore All (0)", width: 144, height: 34)
+        {
+            Glyph = AppGlyph.RestoreUndo,
+            Margin = new Padding(10, 0, 0, 0)
+        };
+        _btnRestoreAll.SetGradientStyle(DarkTheme.BgCardElevated, DarkTheme.BgCard, DarkTheme.BorderSubtle, DarkTheme.TextPrimary);
         _btnRestoreAll.Click += (_, _) => _host.RestoreAllNow("User clicked Restore All in Dashboard");
 
         headerRight.Controls.AddRange([lblMode, _cmbGlobalMode, _chkPause, _chkDryRun, _chkFgBoost, _btnRestoreAll]);
-        _headerPanel.Controls.AddRange([headerRight, _lblBrand, _lblStatePill, _lblContextPill]);
+        _headerPanel.Controls.AddRange([headerRight, brandPanel, _pillState, _pillContext]);
 
         // 2. Dynamic Learning Mode Banner
         _bannerLearning = new Panel
         {
             Dock = DockStyle.Top,
             Height = 44,
-            BackColor = Color.FromArgb(20, 45, 70),
+            BackColor = Color.FromArgb(19, 43, 76),
             Visible = false,
             Padding = new Padding(18, 6, 18, 6)
         };
         _lblLearningText = new Label
         {
-            Text = "Learning Mode (48h left) — Simulating only so you can verify every decision before live changes.",
+            Text = "Learning Mode (48h left) — Simulating only so you can preview decisions first.",
             ForeColor = Color.FromArgb(224, 242, 254),
+            Tag = "semantic",
             Font = DarkTheme.FontBodyBold,
             AutoSize = true,
-            Location = new Point(18, 12)
+            Location = new Point(18, 13)
         };
-        _btnLearningEnable = DarkTheme.CreateButton("Enable Live Protection", DarkTheme.Emerald, 172, 30);
+        _btnLearningEnable = DarkTheme.CreateButton("Switch to Live Now", DarkTheme.Emerald, 168, 30);
         _btnLearningEnable.Dock = DockStyle.Right;
         _btnLearningEnable.Click += (_, _) => _host.ApplyLearningDecision(enableLiveProtection: true);
 
@@ -388,26 +376,21 @@ internal sealed class MainDashboardForm : Form
         };
         _lblHeadroomText = new Label
         {
-            Text = "Active foreground app is saturating the CPU. Leave 1 logical core free for Windows?",
+            Text = "Active foreground app is saturating CPU. Leave 1 logical core free for Windows?",
             ForeColor = Color.FromArgb(254, 243, 199),
+            Tag = "semantic",
             Font = DarkTheme.FontBodyBold,
             AutoSize = true,
-            Location = new Point(18, 12)
+            Location = new Point(18, 13)
         };
         var btnApproveHeadroom = DarkTheme.CreateButton("Leave 1 Core Free", DarkTheme.Amber, 150, 30);
         btnApproveHeadroom.Dock = DockStyle.Right;
-        btnApproveHeadroom.Click += (_, _) =>
-        {
-            _host.ApproveHeadroomForCurrentSaturator();
-            _bannerHeadroom.Visible = false;
-        };
+        btnApproveHeadroom.Click += (_, _) => { _host.ApproveHeadroomForCurrentSaturator(); _bannerHeadroom.Visible = false; };
+
         var btnDismissHeadroom = DarkTheme.CreateButton("Dismiss", Color.FromArgb(71, 85, 105), 90, 30);
         btnDismissHeadroom.Dock = DockStyle.Right;
-        btnDismissHeadroom.Click += (_, _) =>
-        {
-            _host.DismissHeadroomForCurrentSaturator();
-            _bannerHeadroom.Visible = false;
-        };
+        btnDismissHeadroom.Click += (_, _) => { _host.DismissHeadroomForCurrentSaturator(); _bannerHeadroom.Visible = false; };
+
         _bannerHeadroom.Controls.AddRange([_lblHeadroomText, btnDismissHeadroom, btnApproveHeadroom]);
 
         // 4. Dynamic Rescue Countdown Banner
@@ -423,9 +406,10 @@ internal sealed class MainDashboardForm : Form
         {
             Text = "RESCUE ACTIVE: 1 background hog suspended — Auto-resuming in 30.0s",
             ForeColor = Color.FromArgb(254, 226, 226),
+            Tag = "semantic",
             Font = DarkTheme.FontBodyBold,
             AutoSize = true,
-            Location = new Point(18, 12)
+            Location = new Point(18, 13)
         };
         var btnResumeNow = DarkTheme.CreateButton("Resume Immediately", DarkTheme.CoralRed, 175, 30);
         btnResumeNow.Dock = DockStyle.Right;
@@ -436,73 +420,84 @@ internal sealed class MainDashboardForm : Form
         _sidebarPanel = new Panel
         {
             Dock = DockStyle.Left,
-            Width = 220,
+            Width = 225,
             BackColor = DarkTheme.BgSidebar,
             Padding = new Padding(12, 16, 12, 16)
         };
+        DarkTheme.EnableDoubleBuffering(_sidebarPanel);
+        _sidebarPanel.Paint += (_, e) => PaintSidebarBackground(e.Graphics, _sidebarPanel.ClientRectangle);
 
-        string[] navTitles =
+        (string Title, AppGlyph Glyph)[] navItems =
         [
-            "Live Monitor",
-            "Impact & Safety",
-            "Hang Doctor & Rescue",
-            "Profiles & Settings",
-            "History & Timeline",
-            "Test Lab & Benchmark"
+            ("Live Monitor", AppGlyph.Pulse),
+            ("Impact & Safety", AppGlyph.ShieldCheck),
+            ("Hang Doctor & Rescue", AppGlyph.HangMedical),
+            ("Profiles & Settings", AppGlyph.Gear),
+            ("History & Timeline", AppGlyph.HistoryClock),
+            ("Test Lab & Benchmark", AppGlyph.TestFlask)
         ];
 
-        for (int i = 0; i < navTitles.Length; i++)
+        for (int i = 0; i < navItems.Length; i++)
         {
             int pageIdx = i;
-            var btn = new Button
+            var btn = new PillButton(navItems[i].Title, width: 198, height: 40)
             {
-                Text = "  " + navTitles[i],
-                TextAlign = ContentAlignment.MiddleLeft,
-                Size = new Size(196, 40),
-                Location = new Point(12, 16 + i * 46),
-                FlatStyle = FlatStyle.Flat,
-                Font = DarkTheme.FontBodyBold,
-                ForeColor = DarkTheme.TextSecondary,
-                BackColor = DarkTheme.BgSidebar,
-                Cursor = Cursors.Hand,
+                Location = new Point(13, 14 + i * 46),
+                Glyph = navItems[i].Glyph,
+                IsLeftAligned = true,
+                CornerRadius = 10,
                 TabIndex = i
             };
-            btn.FlatAppearance.BorderSize = 0;
             btn.Click += (_, _) => SelectPage(pageIdx);
             _navButtons[i] = btn;
             _sidebarPanel.Controls.Add(btn);
         }
 
-        var lblHotkeyHint = new Label
+        // Bottom Sidebar: Panic Stop Card + Hide to Tray + Exit & Restore All
+        _panicCard = new Panel
         {
-            Text = "Panic Stop: Ctrl+Alt+Shift+F\nTabs: Ctrl+1..6  |  Restore: Ctrl+R",
-            Font = DarkTheme.FontSmall,
-            ForeColor = DarkTheme.TextMuted,
-            Tag = "secondary",
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
-            Location = new Point(14, _sidebarPanel.Height - 134),
-            Size = new Size(194, 34)
+            Location = new Point(13, _sidebarPanel.Height - 172),
+            Size = new Size(198, 68),
+            BackColor = Color.Transparent
         };
+        _panicCard.Paint += (_, e) => PaintPanicCard(e.Graphics, _panicCard.ClientRectangle);
 
-        var btnMinimizeTray = DarkTheme.CreateButton("Hide to Tray", Color.FromArgb(38, 50, 68), 196, 34);
-        btnMinimizeTray.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-        btnMinimizeTray.Location = new Point(12, _sidebarPanel.Height - 92);
+        var btnMinimizeTray = new PillButton("Hide to Tray", width: 198, height: 38)
+        {
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
+            Location = new Point(13, _sidebarPanel.Height - 94),
+            Glyph = AppGlyph.Minimize,
+            CornerRadius = 10
+        };
+        btnMinimizeTray.SetGradientStyle(DarkTheme.BgCardElevated, DarkTheme.BgCard, DarkTheme.BorderSubtle, DarkTheme.TextPrimary);
         btnMinimizeTray.Click += (_, _) => Hide();
 
-        var btnExitRestore = DarkTheme.CreateButton("Exit & Restore All", Color.FromArgb(153, 27, 27), 196, 34);
-        btnExitRestore.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-        btnExitRestore.Location = new Point(12, _sidebarPanel.Height - 50);
+        var btnExitRestore = new PillButton("Exit & Restore All", width: 198, height: 38)
+        {
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
+            Location = new Point(13, _sidebarPanel.Height - 48),
+            Glyph = AppGlyph.ExitDoor,
+            CornerRadius = 10
+        };
+        btnExitRestore.SetGradientStyle(
+            Color.FromArgb(135, 29, 36),
+            Color.FromArgb(95, 19, 25),
+            Color.FromArgb(220, 68, 68),
+            Color.White);
         btnExitRestore.Click += (_, _) => _requestFullExit();
 
-        _sidebarPanel.Controls.AddRange([lblHotkeyHint, btnMinimizeTray, btnExitRestore]);
+        _sidebarPanel.Controls.AddRange([_panicCard, btnMinimizeTray, btnExitRestore]);
 
-        // 6. Main Content Host
+        // 6. Main Gradient Content Host
         _contentHost = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = DarkTheme.BgCanvas,
             Padding = new Padding(14)
         };
+        DarkTheme.EnableDoubleBuffering(_contentHost);
+        _contentHost.Paint += (_, e) => PaintCanvasGradient(e.Graphics, _contentHost.ClientRectangle);
 
         _pages[0] = BuildLiveMonitorPage();
         _pages[1] = BuildImpactAndSafetyPage();
@@ -515,6 +510,7 @@ internal sealed class MainDashboardForm : Form
         {
             page.Dock = DockStyle.Fill;
             page.Visible = false;
+            page.Paint += (_, e) => PaintCanvasGradient(e.Graphics, page.ClientRectangle);
             _contentHost.Controls.Add(page);
         }
 
@@ -531,22 +527,23 @@ internal sealed class MainDashboardForm : Form
     private Panel BuildLiveMonitorPage()
     {
         var page = new Panel { BackColor = DarkTheme.BgCanvas };
+        DarkTheme.EnableDoubleBuffering(page);
 
         var cardsRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 136,
+            Height = 142,
             ColumnCount = 4,
             RowCount = 1,
-            BackColor = DarkTheme.BgCanvas
+            BackColor = Color.Transparent
         };
         for (int c = 0; c < 4; c++)
             cardsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
 
-        _cardCpu = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "TOTAL CPU LOAD", MaxScaleValue = 100.0, ThresholdLineValue = 85.0 };
-        _cardRam = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "AVAILABLE PHYSICAL RAM", MaxScaleValue = 100.0, ThresholdLineValue = 15.0 };
-        _cardOvershoot = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "SCHEDULER OVERSHOOT (50ms PROBE)", AutoScaleMax = true, ThresholdLineValue = 50.0 };
-        _cardMitigations = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "ACTIVE MITIGATIONS & FOREGROUND", AutoScaleMax = true };
+        _cardCpu = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "TOTAL CPU LOAD", CardGlyph = AppGlyph.CpuChip, AccentColor = DarkTheme.BlueGlow, MaxScaleValue = 100.0, ThresholdLineValue = 85.0 };
+        _cardRam = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "AVAILABLE PHYSICAL RAM", CardGlyph = AppGlyph.RamModule, AccentColor = DarkTheme.Emerald, MaxScaleValue = 100.0, ThresholdLineValue = 15.0 };
+        _cardOvershoot = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "SCHEDULER OVERSHOOT", CardGlyph = AppGlyph.Stopwatch, AccentColor = DarkTheme.Indigo, AutoScaleMax = true, ThresholdLineValue = 50.0 };
+        _cardMitigations = new SparklineMetricCard { Dock = DockStyle.Fill, MetricTitle = "ACTIVE MITIGATIONS", CardGlyph = AppGlyph.ShieldCheck, AccentColor = DarkTheme.Emerald, AutoScaleMax = true };
 
         cardsRow.Controls.Add(_cardCpu, 0, 0);
         cardsRow.Controls.Add(_cardRam, 1, 0);
@@ -558,18 +555,25 @@ internal sealed class MainDashboardForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            Padding = new Padding(0, 8, 0, 0)
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 6, 0, 0)
         };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46f));
 
-        var leftCard = CreateSectionCard("TOP ACTIVE PROCESSES (RIGHT-CLICK FOR PROFILE OR RESTORE)", out var leftBody);
+        // Left Glass Card: Top Active Processes with Search & Custom Icons / Status Pills
+        var leftCard = CreateGlassCard("Top Active Processes", AppGlyph.ProcessList, "(Right-click for profile)", DarkTheme.BlueGlow);
+        _searchProcesses = new SearchBoxControl("Search processes...", width: 186, height: 28) { Margin = new Padding(0, 1, 0, 0) };
+        _searchProcesses.InnerBox.TextChanged += (_, _) => UpdateProcessesGrid(_latestProcesses);
+        leftCard.HeaderRightFlow.Controls.Add(_searchProcesses);
+
         _gridProcesses = DarkTheme.CreateDarkGrid();
-        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Pid", HeaderText = "PID", FillWeight = 13 });
-        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Process", FillWeight = 33 });
-        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "State", HeaderText = "Guard Status", FillWeight = 24 });
+        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Pid", HeaderText = "PID", FillWeight = 12 });
+        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Process", FillWeight = 31 });
+        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "State", HeaderText = "Guard Status", FillWeight = 28 });
         _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Cpu", HeaderText = "CPU %", FillWeight = 13 });
-        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Ram", HeaderText = "RAM (MB)", FillWeight = 17 });
+        _gridProcesses.Columns.Add(new DataGridViewTextBoxColumn { Name = "Ram", HeaderText = "RAM (MB)", FillWeight = 16 });
+        _gridProcesses.CellPainting += OnProcessesGridCellPainting;
 
         var procMenu = new ContextMenuStrip { BackColor = DarkTheme.BgCardElevated, ForeColor = DarkTheme.TextPrimary };
         foreach (var mode in Enum.GetValues<AppProfileMode>())
@@ -579,41 +583,69 @@ internal sealed class MainDashboardForm : Form
             item.Click += (_, _) =>
             {
                 if (_gridProcesses.SelectedRows.Count == 0) return;
-                string? rawName = _gridProcesses.SelectedRows[0].Tag as string;
-                if (!string.IsNullOrWhiteSpace(rawName))
-                    _host.SetAppProfile(rawName, captured);
+                if (_gridProcesses.SelectedRows[0].Tag is ProcessSample ps)
+                {
+                    string key = string.IsNullOrEmpty(ps.ToolTag) ? ps.Identity.Name : ps.ToolTag!;
+                    _host.SetAppProfile(key, captured);
+                }
             };
             procMenu.Items.Add(item);
         }
         _gridProcesses.ContextMenuStrip = procMenu;
-        leftBody.Controls.Add(_gridProcesses);
+        leftCard.BodyPanel.Controls.Add(_gridProcesses);
 
-        var rightCard = CreateSectionCard("LIVE GUARDIAN ACTION LOG (1-CLICK UNDO & NEVER TOUCH)", out var rightBody);
+        // Right Glass Card: Live Guardian Action Log with Header Action Pills & Footer Link
+        var rightCard = CreateGlassCard("Live Guardian Action Log", AppGlyph.BarChart, null, DarkTheme.SkyCyan);
 
-        var actionToolbar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 36,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Color.Transparent
-        };
-        var btnUndoSelected = DarkTheme.CreateButton("Undo Selected", DarkTheme.Indigo, 128, 28);
+        var btnUndoSelected = new PillButton("Undo Selected", width: 102, height: 28) { CornerRadius = 8, Font = DarkTheme.FontSmall, Margin = new Padding(0, 1, 5, 0) };
+        btnUndoSelected.SetGradientStyle(Color.FromArgb(79, 70, 229), Color.FromArgb(67, 56, 202), Color.FromArgb(129, 140, 248));
         btnUndoSelected.Click += (_, _) => UndoSelectedLiveAction();
 
-        var btnNeverSelected = DarkTheme.CreateButton("Never Touch This App", Color.FromArgb(71, 85, 105), 165, 28);
-        btnNeverSelected.Margin = new Padding(8, 0, 0, 0);
+        var btnNeverSelected = new PillButton("Never Touch App", width: 118, height: 28) { CornerRadius = 8, Font = DarkTheme.FontSmall, Margin = new Padding(0, 1, 0, 0) };
+        btnNeverSelected.SetGradientStyle(DarkTheme.BgCardElevated, DarkTheme.BgCard, DarkTheme.BorderSubtle, DarkTheme.TextPrimary);
         btnNeverSelected.Click += (_, _) => NeverTouchSelectedLiveAction();
 
-        actionToolbar.Controls.AddRange([btnUndoSelected, btnNeverSelected]);
+        rightCard.HeaderRightFlow.Controls.AddRange([btnUndoSelected, btnNeverSelected]);
 
         _gridLiveActions = DarkTheme.CreateDarkGrid();
-        _gridLiveActions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "Time", FillWeight = 16 });
-        _gridLiveActions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Action", HeaderText = "Action", FillWeight = 42 });
-        _gridLiveActions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Reason", HeaderText = "Reason & Evidence", FillWeight = 42 });
+        _gridLiveActions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "Time", FillWeight = 20 });
+        _gridLiveActions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Action", HeaderText = "Action", FillWeight = 40 });
+        _gridLiveActions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Reason", HeaderText = "Reason & Evidence", FillWeight = 40 });
+        _gridLiveActions.CellPainting += OnActionsGridCellPainting;
 
-        rightBody.Controls.Add(_gridLiveActions);
-        rightBody.Controls.Add(actionToolbar);
+        _actionFooterPanel = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            BackColor = DarkTheme.BgCard,
+            Tag = "card",
+            Padding = new Padding(6, 5, 6, 0)
+        };
+        _lblActionFooterCount = new Label
+        {
+            Text = "Showing latest 0 actions",
+            Font = DarkTheme.FontSmall,
+            ForeColor = DarkTheme.TextMuted,
+            Tag = "secondary",
+            AutoSize = true,
+            Location = new Point(4, 7)
+        };
+        _lnkFullHistory = new LinkLabel
+        {
+            Text = "View Full History →",
+            Font = DarkTheme.FontSmall,
+            LinkColor = DarkTheme.SkyCyan,
+            ActiveLinkColor = DarkTheme.TextPrimary,
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            AutoSize = true,
+            Dock = DockStyle.Right,
+            Padding = new Padding(0, 3, 2, 0)
+        };
+        _lnkFullHistory.Click += (_, _) => SelectPage(4);
+        _actionFooterPanel.Controls.AddRange([_lnkFullHistory, _lblActionFooterCount]);
+
+        rightCard.BodyPanel.Controls.Add(_gridLiveActions);
+        rightCard.BodyPanel.Controls.Add(_actionFooterPanel);
 
         split.Controls.Add(leftCard, 0, 0);
         split.Controls.Add(rightCard, 1, 0);
@@ -626,14 +658,15 @@ internal sealed class MainDashboardForm : Form
     private Panel BuildImpactAndSafetyPage()
     {
         var page = new Panel { BackColor = DarkTheme.BgCanvas };
-        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
+        DarkTheme.EnableDoubleBuffering(page);
+        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, BackColor = Color.Transparent };
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         split.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
         split.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
         // Top-Left: Impact Receipt + Prove It On My PC
-        var impactCard = CreateSectionCard("7-DAY IMPACT RECEIPT (EMPIRICALLY MEASURED)", out var impactBody);
+        var impactCard = CreateGlassCard("7-Day Impact Receipt", AppGlyph.BarChart, "(Empirically measured)", DarkTheme.Emerald);
         _lblImpactHeadline = new Label
         {
             Dock = DockStyle.Top,
@@ -651,24 +684,25 @@ internal sealed class MainDashboardForm : Form
             ForeColor = DarkTheme.TextPrimary,
             Text = "Loading impact metrics..."
         };
-        var impactBtnBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38 };
-        _btnProvePc = DarkTheme.CreateButton("Prove It On My PC (Quick Test)", DarkTheme.Indigo, 235, 32);
+        var impactBtnBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, BackColor = Color.Transparent };
+        _btnProvePc = new PillButton("Prove It On My PC (Quick Test)", 240, 32) { Glyph = AppGlyph.Bolt };
+        _btnProvePc.SetGradientStyle(DarkTheme.Indigo, Color.FromArgb(67, 56, 202), Color.FromArgb(129, 140, 248));
         _btnProvePc.Click += async (_, _) => await RunQuickSelfVerifyAsync();
         impactBtnBar.Controls.Add(_btnProvePc);
 
-        impactBody.Controls.Add(_lblImpactGridStats);
-        impactBody.Controls.Add(_lblImpactHeadline);
-        impactBody.Controls.Add(impactBtnBar);
+        impactCard.BodyPanel.Controls.Add(_lblImpactGridStats);
+        impactCard.BodyPanel.Controls.Add(_lblImpactHeadline);
+        impactCard.BodyPanel.Controls.Add(impactBtnBar);
 
         // Top-Right: Smart Profile Suggestions
-        var suggCard = CreateSectionCard("SMART PROFILE SUGGESTIONS (FROM HISTORY)", out var suggBody);
+        var suggCard = CreateGlassCard("Smart Profile Suggestions", AppGlyph.Star, "(Learned from history)", DarkTheme.Amber);
         _gridSuggestions = DarkTheme.CreateDarkGrid();
         _gridSuggestions.Columns.Add(new DataGridViewTextBoxColumn { Name = "App", HeaderText = "Application", FillWeight = 24 });
         _gridSuggestions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Suggest", HeaderText = "Suggest", FillWeight = 16 });
         _gridSuggestions.Columns.Add(new DataGridViewTextBoxColumn { Name = "Why", HeaderText = "Reason", FillWeight = 60 });
 
-        var suggBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(0, 4, 0, 0) };
-        var btnApplySugg = DarkTheme.CreateButton("Apply Selected Suggestion", DarkTheme.Emerald, 205, 30);
+        var suggBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 4, 0, 0), BackColor = Color.Transparent };
+        var btnApplySugg = DarkTheme.CreateButton("Apply Selected Suggestion", DarkTheme.Emerald, 210, 32, AppGlyph.ShieldCheck);
         btnApplySugg.Click += (_, _) =>
         {
             if (_gridSuggestions.SelectedRows.Count == 0) return;
@@ -679,20 +713,20 @@ internal sealed class MainDashboardForm : Form
             }
         };
         suggBtns.Controls.Add(btnApplySugg);
-        suggBody.Controls.Add(_gridSuggestions);
-        suggBody.Controls.Add(suggBtns);
+        suggCard.BodyPanel.Controls.Add(_gridSuggestions);
+        suggCard.BodyPanel.Controls.Add(suggBtns);
 
-        // Bottom-Left: Reversible Safety Shield & Currently Modified Processes
-        var activeCard = CreateSectionCard("SAFETY SHIELD — CURRENTLY MODIFIED PROCESSES (100% REVERSIBLE)", out var activeBody);
+        // Bottom-Left: Safety Shield & Currently Modified Processes
+        var activeCard = CreateGlassCard("Safety Shield — Currently Modified", AppGlyph.ShieldCheck, "(100% reversible)", DarkTheme.Emerald);
         _lblSafetyBadge = new Label
         {
             Dock = DockStyle.Top,
-            Height = 30,
+            Height = 26,
             Font = DarkTheme.FontBodyBold,
             ForeColor = DarkTheme.Emerald,
             Tag = "semantic",
             AutoEllipsis = true,
-            Text = "● USER-MODE ONLY • JOURNAL CLEAN (0 ACTIVE MODIFICATIONS)"
+            Text = "● USER-MODE ONLY • 100% REVERSIBLE • JOURNAL CLEAN (0 ACTIVE)"
         };
         _gridActiveMods = DarkTheme.CreateDarkGrid();
         _gridActiveMods.Columns.Add(new DataGridViewTextBoxColumn { Name = "Pid", HeaderText = "PID", FillWeight = 14 });
@@ -700,8 +734,8 @@ internal sealed class MainDashboardForm : Form
         _gridActiveMods.Columns.Add(new DataGridViewTextBoxColumn { Name = "Baseline", HeaderText = "Saved Baseline", FillWeight = 30 });
         _gridActiveMods.Columns.Add(new DataGridViewTextBoxColumn { Name = "Current", HeaderText = "Applied Change", FillWeight = 30 });
 
-        var activeBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(0, 4, 0, 0) };
-        var btnRestoreSingleMod = DarkTheme.CreateButton("Restore Selected Process", DarkTheme.Indigo, 195, 30);
+        var activeBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 4, 0, 0), BackColor = Color.Transparent };
+        var btnRestoreSingleMod = DarkTheme.CreateButton("Restore Selected Process", DarkTheme.Indigo, 200, 32, AppGlyph.RestoreUndo);
         btnRestoreSingleMod.Click += (_, _) =>
         {
             if (_gridActiveMods.SelectedRows.Count == 0) return;
@@ -712,22 +746,15 @@ internal sealed class MainDashboardForm : Form
             }
         };
         activeBtns.Controls.Add(btnRestoreSingleMod);
+        activeCard.BodyPanel.Controls.Add(_gridActiveMods);
+        activeCard.BodyPanel.Controls.Add(_lblSafetyBadge);
+        activeCard.BodyPanel.Controls.Add(activeBtns);
 
-        activeBody.Controls.Add(_gridActiveMods);
-        activeBody.Controls.Add(_lblSafetyBadge);
-        activeBody.Controls.Add(activeBtns);
-
-        // Bottom-Right: Protected Processes Guarantee List
-        var protCard = CreateSectionCard("NEVER-TOUCH PROTECTED PROCESSES (OS, SHELL, AUDIO, SECURITY)", out var protBody);
-        _txtProtectedFilter = new TextBox
-        {
-            Dock = DockStyle.Top,
-            BackColor = DarkTheme.BgInput,
-            ForeColor = DarkTheme.TextPrimary,
-            BorderStyle = BorderStyle.FixedSingle,
-            PlaceholderText = "Filter protected system processes (e.g. audiodg, explorer, MsMpEng)..."
-        };
-        _txtProtectedFilter.TextChanged += (_, _) => RefreshProtectedCatalog();
+        // Bottom-Right: Protected Processes Catalog
+        var protCard = CreateGlassCard("Never-Touch Protected Catalog", AppGlyph.ShieldSolid, "(OS & Ignores)", DarkTheme.SkyCyan);
+        _searchProtected = new SearchBoxControl("Filter protected...", width: 170, height: 28) { Margin = new Padding(0, 1, 0, 0) };
+        _searchProtected.InnerBox.TextChanged += (_, _) => RefreshProtectedCatalog();
+        protCard.HeaderRightFlow.Controls.Add(_searchProtected);
 
         _listProtectedCatalog = new ListBox
         {
@@ -737,8 +764,7 @@ internal sealed class MainDashboardForm : Form
             BorderStyle = BorderStyle.FixedSingle,
             Font = DarkTheme.FontMono
         };
-        protBody.Controls.Add(_listProtectedCatalog);
-        protBody.Controls.Add(_txtProtectedFilter);
+        protCard.BodyPanel.Controls.Add(_listProtectedCatalog);
 
         split.Controls.Add(impactCard, 0, 0);
         split.Controls.Add(suggCard, 1, 0);
@@ -753,33 +779,33 @@ internal sealed class MainDashboardForm : Form
     private Panel BuildHangDoctorPage()
     {
         var page = new Panel { BackColor = DarkTheme.BgCanvas };
+        DarkTheme.EnableDoubleBuffering(page);
 
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            RowCount = 2,
-            ColumnCount = 2
-        };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 2, BackColor = Color.Transparent };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43f));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57f));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 60f));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 40f));
 
         // Top-Left: Detected "Not Responding" Windows
-        var hangsCard = CreateSectionCard("DETECTED 'NOT RESPONDING' WINDOWS", out var hangsBody);
+        var hangsCard = CreateGlassCard("Detected 'Not Responding' Windows", AppGlyph.HangMedical, null, DarkTheme.CoralRed);
         _gridHangs = DarkTheme.CreateDarkGrid();
         _gridHangs.Columns.Add(new DataGridViewTextBoxColumn { Name = "Pid", HeaderText = "PID", FillWeight = 16 });
         _gridHangs.Columns.Add(new DataGridViewTextBoxColumn { Name = "Title", HeaderText = "Hung Window", FillWeight = 48 });
         _gridHangs.Columns.Add(new DataGridViewTextBoxColumn { Name = "Label", HeaderText = "Diagnosis", FillWeight = 36 });
         _gridHangs.SelectionChanged += (_, _) => RenderSelectedHangEvidence();
-        hangsBody.Controls.Add(_gridHangs);
+        hangsCard.BodyPanel.Controls.Add(_gridHangs);
 
-        // Top-Right: Plain-English Advice + Wait Chain Traversal Trace
-        var evCard = CreateSectionCard("PLAIN-ENGLISH ADVICE & WAIT CHAIN TRAVERSAL (WCT)", out var evBody);
+        // Top-Right: Plain-English Advice + WCT Trace
+        var evCard = CreateGlassCard("Plain-English Advice & Wait Chain Traversal", AppGlyph.Pulse, null, DarkTheme.Amber);
+        var btnCopyReport = DarkTheme.CreateButton("Copy WCT Report", Color.FromArgb(51, 65, 85), 148, 28);
+        btnCopyReport.Click += (_, _) => CopySelectedHangReport();
+        evCard.HeaderRightFlow.Controls.Add(btnCopyReport);
+
         _lblHangBadge = new Label
         {
             Dock = DockStyle.Top,
-            Height = 28,
+            Height = 26,
             Text = "No hung windows currently detected — Desktop message pumps healthy",
             Font = DarkTheme.FontSection,
             ForeColor = DarkTheme.Emerald,
@@ -790,7 +816,7 @@ internal sealed class MainDashboardForm : Form
         var adviceBox = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 98,
+            Height = 68,
             BackColor = DarkTheme.BgInput,
             Tag = "input",
             Padding = new Padding(10, 6, 10, 6)
@@ -798,7 +824,7 @@ internal sealed class MainDashboardForm : Form
         _lblHangAdviceHeadline = new Label
         {
             Dock = DockStyle.Top,
-            Height = 22,
+            Height = 20,
             Font = DarkTheme.FontBodyBold,
             ForeColor = DarkTheme.TextPrimary,
             AutoEllipsis = true,
@@ -812,14 +838,8 @@ internal sealed class MainDashboardForm : Form
             Tag = "secondary",
             Text = "Tip: Open 'Test Lab & Benchmark' to launch HangSim or DeadlockSim and inspect a real Win32 hang & WCT cycle."
         };
-        var adviceBtnRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 30 };
-        var btnCopyReport = DarkTheme.CreateButton("Copy WCT Report", Color.FromArgb(51, 65, 85), 140, 26);
-        btnCopyReport.Click += (_, _) => CopySelectedHangReport();
-        adviceBtnRow.Controls.Add(btnCopyReport);
-
         adviceBox.Controls.Add(_lblHangAdviceDetail);
         adviceBox.Controls.Add(_lblHangAdviceHeadline);
-        adviceBox.Controls.Add(adviceBtnRow);
 
         _txtHangEvidence = new TextBox
         {
@@ -833,12 +853,12 @@ internal sealed class MainDashboardForm : Form
             Font = DarkTheme.FontMono,
             Text = "Wait Chain Traversal evidence will appear here whenever a window stops pumping messages."
         };
-        evBody.Controls.Add(_txtHangEvidence);
-        evBody.Controls.Add(adviceBox);
-        evBody.Controls.Add(_lblHangBadge);
+        evCard.BodyPanel.Controls.Add(_txtHangEvidence);
+        evCard.BodyPanel.Controls.Add(adviceBox);
+        evCard.BodyPanel.Controls.Add(_lblHangBadge);
 
         // Bottom: User-Approved Rescue Panel
-        var rescueCard = CreateSectionCard("RESCUE BUTTON — USER-APPROVED TEMPORARY HOG SUSPENSION (MAX 30s, AUTO-RESUME)", out var rescueBody);
+        var rescueCard = CreateGlassCard("Rescue Button — User-Approved Temporary Hog Suspension", AppGlyph.Bolt, "(<= 30s max, auto-resume)", DarkTheme.CoralRed);
         layout.SetColumnSpan(rescueCard, 2);
 
         var rescueSplit = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = DarkTheme.BgCard, Tag = "card" };
@@ -860,38 +880,39 @@ internal sealed class MainDashboardForm : Form
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
+            BackColor = DarkTheme.BgCard,
             Padding = new Padding(12, 2, 4, 2)
         };
 
         var lblRescueNote = new Label
         {
             Text = "Protected & foreground apps excluded. Journaled ahead; auto-resumes <= 30s (even if killed).",
-            Size = new Size(360, 36),
+            Size = new Size(340, 36),
             ForeColor = DarkTheme.TextSecondary,
             Tag = "secondary",
             Font = DarkTheme.FontSmall
         };
 
-        var durationFlow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0, 2, 0, 6) };
+        var durationFlow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 6) };
         durationFlow.Controls.Add(new Label { Text = "Max Suspend (s):", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Tag = "secondary", Margin = new Padding(0, 6, 6, 0) });
         _numRescueSeconds = CreateNumeric(15, 5, 30, 0, width: 65);
         _numRescueSeconds.Margin = new Padding(0, 2, 10, 0);
-        var btnRefreshHogs = DarkTheme.CreateButton("Refresh Hogs", Color.FromArgb(51, 65, 85), 145, 28);
+        var btnRefreshHogs = DarkTheme.CreateButton("Refresh Hogs", Color.FromArgb(51, 65, 85), 140, 28);
         btnRefreshHogs.Margin = new Padding(0);
         btnRefreshHogs.Click += (_, _) => PopulateRescueCandidates();
         durationFlow.Controls.AddRange([_numRescueSeconds, btnRefreshHogs]);
 
-        var btnExecuteRescue = DarkTheme.CreateButton("Rescue: Suspend Selected Hogs", DarkTheme.CoralRed, 335, 34);
+        var btnExecuteRescue = DarkTheme.CreateButton("Rescue: Suspend Selected Hogs", DarkTheme.CoralRed, 325, 34, AppGlyph.Bolt);
         btnExecuteRescue.Margin = new Padding(0, 0, 0, 6);
         btnExecuteRescue.Click += (_, _) => ExecuteSelectedRescue();
 
-        var btnResumeRescue = DarkTheme.CreateButton("Resume Suspended Now", DarkTheme.Emerald, 335, 30);
+        var btnResumeRescue = DarkTheme.CreateButton("Resume Suspended Now", DarkTheme.Emerald, 325, 30, AppGlyph.RestoreUndo);
         btnResumeRescue.Click += (_, _) => _host.ResumeRescueNow();
 
         rescueActionsPanel.Controls.AddRange([lblRescueNote, durationFlow, btnExecuteRescue, btnResumeRescue]);
         rescueSplit.Controls.Add(_chkRescueCandidates, 0, 0);
         rescueSplit.Controls.Add(rescueActionsPanel, 1, 0);
-        rescueBody.Controls.Add(rescueSplit);
+        rescueCard.BodyPanel.Controls.Add(rescueSplit);
 
         layout.Controls.Add(hangsCard, 0, 0);
         layout.Controls.Add(evCard, 1, 0);
@@ -904,24 +925,28 @@ internal sealed class MainDashboardForm : Form
     private Panel BuildProfilesAndSettingsPage()
     {
         var page = new Panel { BackColor = DarkTheme.BgCanvas };
-        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
+        DarkTheme.EnableDoubleBuffering(page);
+        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 47f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 53f));
 
         // Left: App Profiles
-        var profCard = CreateSectionCard("PER-APP PROFILES (BOOST / NORMAL / RESTRAIN / IGNORE)", out var profBody);
+        var profCard = CreateGlassCard("Per-App Profiles", AppGlyph.ShieldCheck, "(Boost / Normal / Restrain / Ignore)", DarkTheme.Indigo);
         var topBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 44,
+            Height = 42,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
+            BackColor = Color.Transparent,
             Padding = new Padding(0, 4, 0, 4)
         };
 
-        _cmbRunningApps = new ComboBox { Width = 195, BackColor = DarkTheme.BgInput, ForeColor = DarkTheme.TextPrimary, Margin = new Padding(0, 3, 8, 0) };
-        _cmbProfileChoice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 105, BackColor = DarkTheme.BgInput, ForeColor = DarkTheme.TextPrimary, Margin = new Padding(0, 3, 8, 0) };
+        _cmbRunningApps = new ComboBox { Width = 185, Margin = new Padding(0, 3, 8, 0) };
+        DarkTheme.StyleComboBox(_cmbRunningApps);
+        _cmbProfileChoice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 105, Margin = new Padding(0, 3, 8, 0) };
         _cmbProfileChoice.Items.AddRange(["Normal", "Boost", "Restrain", "Ignore"]);
+        DarkTheme.StyleComboBox(_cmbProfileChoice);
         _cmbProfileChoice.SelectedIndex = 1;
 
         var btnSaveProfile = DarkTheme.CreateButton("Apply", DarkTheme.Indigo, 84, 30);
@@ -934,6 +959,7 @@ internal sealed class MainDashboardForm : Form
         };
 
         var btnRefreshApps = DarkTheme.CreateButton("↻", Color.FromArgb(51, 65, 85), 36, 30);
+        btnRefreshApps.Margin = new Padding(6, 0, 0, 0);
         btnRefreshApps.Click += (_, _) => RefreshRunningAppsDropdown();
 
         topBar.Controls.AddRange([_cmbRunningApps, _cmbProfileChoice, btnSaveProfile, btnRefreshApps]);
@@ -942,7 +968,7 @@ internal sealed class MainDashboardForm : Form
         _gridProfiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "App", HeaderText = "Application (.exe)", FillWeight = 62 });
         _gridProfiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "Mode", HeaderText = "Assigned Profile", FillWeight = 38 });
 
-        var btnRemoveProfile = DarkTheme.CreateButton("Reset Selected to Normal", Color.FromArgb(71, 85, 105), 205, 32);
+        var btnRemoveProfile = DarkTheme.CreateButton("Reset Selected to Normal", Color.FromArgb(71, 85, 105), 210, 32);
         btnRemoveProfile.Dock = DockStyle.Bottom;
         btnRemoveProfile.Click += (_, _) =>
         {
@@ -955,16 +981,16 @@ internal sealed class MainDashboardForm : Form
             }
         };
 
-        profBody.Controls.Add(_gridProfiles);
-        profBody.Controls.Add(topBar);
-        profBody.Controls.Add(btnRemoveProfile);
+        profCard.BodyPanel.Controls.Add(_gridProfiles);
+        profCard.BodyPanel.Controls.Add(topBar);
+        profCard.BodyPanel.Controls.Add(btnRemoveProfile);
 
         // Right: Thresholds + Availability/Trust Settings
-        var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
-        rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
-        rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
+        var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, BackColor = Color.Transparent };
+        rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 51f));
+        rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 49f));
 
-        var threshCard = CreateSectionCard("EARLY WARNING & RESTORE THRESHOLDS (CONFIG.JSON HOT-RELOAD)", out var threshBody);
+        var threshCard = CreateGlassCard("Early Warning & Restore Thresholds", AppGlyph.Stopwatch, "(config.json hot-reload)", DarkTheme.SkyCyan);
         var formTable = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6, Padding = new Padding(4), BackColor = DarkTheme.BgCard, Tag = "card" };
         formTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68f));
         formTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
@@ -983,8 +1009,8 @@ internal sealed class MainDashboardForm : Form
         AddThresholdRow(formTable, 4, "Calm Auto-Restore Delay (s):", _numCalmRestoreSec);
         AddThresholdRow(formTable, 5, "Background Hog CPU Target (%):", _numHogCpuPct);
 
-        var btnRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(4, 4, 0, 0) };
-        var btnSaveThresh = DarkTheme.CreateButton("Save Thresholds", DarkTheme.Emerald, 145, 32);
+        var btnRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(4, 2, 0, 0), BackColor = Color.Transparent };
+        var btnSaveThresh = DarkTheme.CreateButton("Save Thresholds", DarkTheme.Emerald, 148, 32);
         btnSaveThresh.Click += (_, _) =>
         {
             _host.ConfigStore.Update(c =>
@@ -997,7 +1023,7 @@ internal sealed class MainDashboardForm : Form
                 c.Thresholds.BackgroundHogCpuPercent = (double)_numHogCpuPct.Value;
             });
         };
-        var btnResetThresh = DarkTheme.CreateButton("Reset Spec Defaults", Color.FromArgb(71, 85, 105), 155, 32);
+        var btnResetThresh = DarkTheme.CreateButton("Reset Spec Defaults", Color.FromArgb(71, 85, 105), 158, 32);
         btnResetThresh.Margin = new Padding(8, 0, 0, 0);
         btnResetThresh.Click += (_, _) =>
         {
@@ -1005,16 +1031,17 @@ internal sealed class MainDashboardForm : Form
             SyncControlsFromConfig();
         };
         btnRow.Controls.AddRange([btnSaveThresh, btnResetThresh]);
-        threshBody.Controls.Add(formTable);
-        threshBody.Controls.Add(btnRow);
+        threshCard.BodyPanel.Controls.Add(formTable);
+        threshCard.BodyPanel.Controls.Add(btnRow);
 
-        var prefsCard = CreateSectionCard("AVAILABILITY, TRUST & EXPERIENCE SETTINGS", out var prefsBody);
+        var prefsCard = CreateGlassCard("Availability, Trust & Experience", AppGlyph.Gear, null, DarkTheme.Emerald);
         var prefsFlow = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
-            AutoScroll = true
+            AutoScroll = true,
+            BackColor = DarkTheme.BgCard
         };
 
         _chkAutoStart = CreateSettingsCheck("Start with Windows (per-user HKCU Run, minimized to tray)");
@@ -1068,7 +1095,7 @@ internal sealed class MainDashboardForm : Form
         };
 
         prefsFlow.Controls.AddRange([_chkAutoStart, _chkAutoCrashRestart, _chkAutoContext, _chkPanicHotkey, _chkToasts, _chkQuietHours, _chkLearningMode, _chkLightTheme]);
-        prefsBody.Controls.Add(prefsFlow);
+        prefsCard.BodyPanel.Controls.Add(prefsFlow);
 
         rightCol.Controls.Add(threshCard, 0, 0);
         rightCol.Controls.Add(prefsCard, 0, 1);
@@ -1082,34 +1109,22 @@ internal sealed class MainDashboardForm : Form
     private Panel BuildHistoryPage()
     {
         var page = new Panel { BackColor = DarkTheme.BgCanvas };
-        var card = CreateSectionCard("INCIDENT TIMELINE & AUDIT HISTORY (ROTATED HISTORY.JSONL)", out var body);
-        card.Dock = DockStyle.Fill;
+        DarkTheme.EnableDoubleBuffering(page);
 
-        var toolbar = new Panel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(0, 4, 0, 6) };
-        _lblHistoryStats = new Label
-        {
-            Text = "Total Events: 0",
-            ForeColor = DarkTheme.TextSecondary,
-            Font = DarkTheme.FontBodyBold,
-            AutoSize = true,
-            Location = new Point(4, 11)
-        };
-
-        var rightTools = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false };
+        var card = CreateGlassCard("Incident Timeline & Audit History", AppGlyph.HistoryClock, "(Rotated history.jsonl)", DarkTheme.Indigo);
 
         _cmbHistoryFilter = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
             Width = 175,
-            BackColor = DarkTheme.BgInput,
-            ForeColor = DarkTheme.TextPrimary,
-            Margin = new Padding(0, 3, 8, 0)
+            Margin = new Padding(0, 2, 8, 0)
         };
         _cmbHistoryFilter.Items.AddRange(["All Incidents & Actions", "Throttles & Boosts", "Hangs & Rescues", "Restores & Watchdog", "User Undos & Context"]);
+        DarkTheme.StyleComboBox(_cmbHistoryFilter);
         _cmbHistoryFilter.SelectedIndex = 0;
         _cmbHistoryFilter.SelectedIndexChanged += (_, _) => RefreshHistoryGrid();
 
-        var btnUndoHistory = DarkTheme.CreateButton("Undo Selected", Color.FromArgb(71, 85, 105), 128, 32);
+        var btnUndoHistory = DarkTheme.CreateButton("Undo Selected", Color.FromArgb(71, 85, 105), 124, 28);
         btnUndoHistory.Margin = new Padding(0, 0, 8, 0);
         btnUndoHistory.Click += (_, _) =>
         {
@@ -1121,11 +1136,20 @@ internal sealed class MainDashboardForm : Form
             }
         };
 
-        var btnExportCsv = DarkTheme.CreateButton("Export Timeline to CSV", DarkTheme.Indigo, 175, 32);
+        var btnExportCsv = DarkTheme.CreateButton("Export CSV", DarkTheme.Indigo, 120, 28);
         btnExportCsv.Click += (_, _) => ExportHistoryCsvDialog();
 
-        rightTools.Controls.AddRange([_cmbHistoryFilter, btnUndoHistory, btnExportCsv]);
-        toolbar.Controls.AddRange([rightTools, _lblHistoryStats]);
+        card.HeaderRightFlow.Controls.AddRange([_cmbHistoryFilter, btnUndoHistory, btnExportCsv]);
+
+        _lblHistoryStats = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 26,
+            Text = "Events: 0",
+            ForeColor = DarkTheme.TextSecondary,
+            Tag = "secondary",
+            Font = DarkTheme.FontBodyBold
+        };
 
         _gridHistory = DarkTheme.CreateDarkGrid();
         _gridHistory.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "Local Time", FillWeight = 12 });
@@ -1135,8 +1159,8 @@ internal sealed class MainDashboardForm : Form
         _gridHistory.Columns.Add(new DataGridViewTextBoxColumn { Name = "Summary", HeaderText = "Action Summary", FillWeight = 24 });
         _gridHistory.Columns.Add(new DataGridViewTextBoxColumn { Name = "Reason", HeaderText = "Trigger / Evidence", FillWeight = 24 });
 
-        body.Controls.Add(_gridHistory);
-        body.Controls.Add(toolbar);
+        card.BodyPanel.Controls.Add(_gridHistory);
+        card.BodyPanel.Controls.Add(_lblHistoryStats);
         page.Controls.Add(card);
         return page;
     }
@@ -1144,57 +1168,59 @@ internal sealed class MainDashboardForm : Form
     private Panel BuildTestLabPage()
     {
         var page = new Panel { BackColor = DarkTheme.BgCanvas };
-        var split = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        DarkTheme.EnableDoubleBuffering(page);
+
+        var split = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, BackColor = Color.Transparent };
         split.RowStyles.Add(new RowStyle(SizeType.Absolute, 275f));
         split.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        var simGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
+        var simGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Color.Transparent };
         simGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
         simGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
         simGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.4f));
 
-        var loadCard = CreateSectionCard("LOAD GENERATORS (CPUBOMB & MEMBOMB)", out var loadBody);
-        var loadFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var loadCard = CreateGlassCard("Load Generators", AppGlyph.Bolt, "(CpuBomb & MemBomb)", DarkTheme.Amber);
+        var loadFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = DarkTheme.BgCard };
 
-        var cpuRow = new FlowLayoutPanel { AutoSize = true };
-        cpuRow.Controls.Add(new Label { Text = "Threads:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Margin = new Padding(0, 6, 4, 0) });
-        _numCpuBombThreads = CreateNumeric(Environment.ProcessorCount, 1, 64, 0, width: 58);
+        var cpuRow = new FlowLayoutPanel { AutoSize = true, BackColor = Color.Transparent };
+        cpuRow.Controls.Add(new Label { Text = "Threads:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Tag = "secondary", Margin = new Padding(0, 6, 4, 0) });
+        _numCpuBombThreads = CreateNumeric(Environment.ProcessorCount, 1, 64, 0, width: 56);
         cpuRow.Controls.Add(_numCpuBombThreads);
-        cpuRow.Controls.Add(new Label { Text = "Sec:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Margin = new Padding(6, 6, 4, 0) });
-        _numCpuBombSec = CreateNumeric(35, 5, 180, 0, width: 58);
+        cpuRow.Controls.Add(new Label { Text = "Sec:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Tag = "secondary", Margin = new Padding(6, 6, 4, 0) });
+        _numCpuBombSec = CreateNumeric(35, 5, 180, 0, width: 56);
         cpuRow.Controls.Add(_numCpuBombSec);
 
-        var btnCpuBomb = DarkTheme.CreateButton("Launch CpuBomb", DarkTheme.Amber, 250, 34);
-        btnCpuBomb.Margin = new Padding(3, 4, 3, 12);
+        var btnCpuBomb = DarkTheme.CreateButton("Launch CpuBomb", DarkTheme.Amber, 250, 34, AppGlyph.Bolt);
+        btnCpuBomb.Margin = new Padding(3, 4, 3, 10);
         btnCpuBomb.Click += (_, _) => LaunchChildTool($"--tool cpubomb --threads {(int)_numCpuBombThreads.Value} --seconds {(int)_numCpuBombSec.Value}");
 
-        var memRow = new FlowLayoutPanel { AutoSize = true };
-        memRow.Controls.Add(new Label { Text = "Cap MB:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Margin = new Padding(0, 6, 4, 0) });
-        _numMemBombMb = CreateNumeric(512, 64, 8192, 0, width: 72);
+        var memRow = new FlowLayoutPanel { AutoSize = true, BackColor = Color.Transparent };
+        memRow.Controls.Add(new Label { Text = "Cap MB:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Tag = "secondary", Margin = new Padding(0, 6, 4, 0) });
+        _numMemBombMb = CreateNumeric(512, 64, 8192, 0, width: 68);
         memRow.Controls.Add(_numMemBombMb);
-        memRow.Controls.Add(new Label { Text = "Sec:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Margin = new Padding(6, 6, 4, 0) });
-        _numMemBombSec = CreateNumeric(25, 5, 120, 0, width: 58);
+        memRow.Controls.Add(new Label { Text = "Sec:", AutoSize = true, ForeColor = DarkTheme.TextSecondary, Tag = "secondary", Margin = new Padding(6, 6, 4, 0) });
+        _numMemBombSec = CreateNumeric(25, 5, 120, 0, width: 56);
         memRow.Controls.Add(_numMemBombSec);
 
-        var btnMemBomb = DarkTheme.CreateButton("Launch MemBomb (Hard Cap)", DarkTheme.SkyCyan, 250, 34);
-        btnMemBomb.ForeColor = Color.FromArgb(12, 18, 28);
+        var btnMemBomb = DarkTheme.CreateButton("Launch MemBomb (Hard Cap)", DarkTheme.SkyCyan, 250, 34, AppGlyph.RamModule);
+        btnMemBomb.SetSolidStyle(Color.FromArgb(14, 116, 144));
         btnMemBomb.Click += (_, _) => LaunchChildTool($"--tool membomb --mb {(int)_numMemBombMb.Value} --seconds {(int)_numMemBombSec.Value}");
 
         loadFlow.Controls.AddRange([cpuRow, btnCpuBomb, memRow, btnMemBomb]);
-        loadBody.Controls.Add(loadFlow);
+        loadCard.BodyPanel.Controls.Add(loadFlow);
 
-        var hangSimCard = CreateSectionCard("HANG DOCTOR TARGETS (HANGSIM & DEADLOCKSIM)", out var hangSimBody);
-        var hangFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var hangSimCard = CreateGlassCard("Hang Doctor Targets", AppGlyph.HangMedical, "(HangSim & DeadlockSim)", DarkTheme.CoralRed);
+        var hangFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = DarkTheme.BgCard };
 
         var btnHangUi = DarkTheme.CreateButton("Open Interactive HangSim", Color.FromArgb(37, 99, 235), 255, 36);
         btnHangUi.Margin = new Padding(3, 6, 3, 10);
         btnHangUi.Click += (_, _) => LaunchChildTool("--tool hangsim --seconds 14");
 
         var btnDeadlockUi = DarkTheme.CreateButton("Open Win32 Mutex DeadlockSim", DarkTheme.CoralRed, 255, 36);
-        btnDeadlockUi.Margin = new Padding(3, 0, 3, 12);
+        btnDeadlockUi.Margin = new Padding(3, 0, 3, 10);
         btnDeadlockUi.Click += (_, _) => LaunchChildTool("--tool deadlocksim --seconds 22");
 
-        var btnStopAll = DarkTheme.CreateButton("Stop All Simulators & Restore", Color.FromArgb(71, 85, 105), 255, 36);
+        var btnStopAll = DarkTheme.CreateButton("Stop All Simulators & Restore", Color.FromArgb(71, 85, 105), 255, 36, AppGlyph.RestoreUndo);
         btnStopAll.Click += (_, _) =>
         {
             StopAllLaunchedSimulators();
@@ -1203,20 +1229,21 @@ internal sealed class MainDashboardForm : Form
         };
 
         hangFlow.Controls.AddRange([btnHangUi, btnDeadlockUi, btnStopAll]);
-        hangSimBody.Controls.Add(hangFlow);
+        hangSimCard.BodyPanel.Controls.Add(hangFlow);
 
-        var benchCard = CreateSectionCard("EMPIRICAL BENCHMARK (FULL-RUN, ZERO WARMUP FILTER)", out var benchBody);
-        var benchFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var benchCard = CreateGlassCard("Empirical Benchmark", AppGlyph.TestFlask, "(Zero warmup exclusion)", DarkTheme.Emerald);
+        var benchFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = DarkTheme.BgCard };
 
         var lblBenchDesc = new Label
         {
-            Text = "Runs 5 OFF vs 5 ON runs from t=0s (no warmup excluded), logging raw CSVs, Time-to-Relief, 60Hz dropped-frame rate, and guardian CPU%/RAM.",
-            Size = new Size(275, 76),
+            Text = "Runs 5 OFF vs 5 ON runs from t=0s, logging raw CSVs, Time-to-Relief, 60Hz dropped-frame rate, and guardian CPU%/RAM.",
+            Size = new Size(275, 62),
             ForeColor = DarkTheme.TextSecondary,
+            Tag = "secondary",
             Font = DarkTheme.FontSmall
         };
 
-        var btnQuickProbe = DarkTheme.CreateButton("Run 5s CSV LatencyProbe", Color.FromArgb(51, 65, 85), 255, 34);
+        var btnQuickProbe = DarkTheme.CreateButton("Run 5s CSV LatencyProbe", Color.FromArgb(51, 65, 85), 255, 34, AppGlyph.Stopwatch);
         btnQuickProbe.Margin = new Padding(3, 6, 3, 10);
         btnQuickProbe.Click += async (_, _) =>
         {
@@ -1226,17 +1253,17 @@ internal sealed class MainDashboardForm : Form
             AppendLabLog($"LatencyProbe complete ({res.SampleCount} samples): Median={res.MedianOvershootMs:F3} ms | p95={res.P95OvershootMs:F3} ms | p99={res.P99OvershootMs:F3} ms | Max={res.MaxOvershootMs:F3} ms");
         };
 
-        _btnRunBenchmark = DarkTheme.CreateButton("Run Full 5x5 Benchmark Suite", DarkTheme.Emerald, 255, 38);
+        _btnRunBenchmark = DarkTheme.CreateButton("Run Full 5x5 Benchmark Suite", DarkTheme.Emerald, 255, 38, AppGlyph.BarChart);
         _btnRunBenchmark.Click += async (_, _) => await RunInteractiveBenchmarkAsync(runsPerMode: 5, durSec: 12);
 
         benchFlow.Controls.AddRange([lblBenchDesc, btnQuickProbe, _btnRunBenchmark]);
-        benchBody.Controls.Add(benchFlow);
+        benchCard.BodyPanel.Controls.Add(benchFlow);
 
         simGrid.Controls.Add(loadCard, 0, 0);
         simGrid.Controls.Add(hangSimCard, 1, 0);
         simGrid.Controls.Add(benchCard, 2, 0);
 
-        var outCard = CreateSectionCard("TEST LAB & BENCHMARK OUTPUT", out var outBody);
+        var outCard = CreateGlassCard("Test Lab & Benchmark Output", AppGlyph.Info, null, DarkTheme.SkyCyan);
         _txtLabConsole = new TextBox
         {
             Dock = DockStyle.Fill,
@@ -1249,7 +1276,7 @@ internal sealed class MainDashboardForm : Form
             Font = DarkTheme.FontMono,
             Text = "FreezeGuard Test Lab Ready.\r\nUse the controls above to launch bounded simulators or execute the empirical 5-OFF / 5-ON responsiveness benchmark.\r\n"
         };
-        outBody.Controls.Add(_txtLabConsole);
+        outCard.BodyPanel.Controls.Add(_txtLabConsole);
 
         split.Controls.Add(simGrid, 0, 0);
         split.Controls.Add(outCard, 0, 1);
@@ -1264,8 +1291,24 @@ internal sealed class MainDashboardForm : Form
         for (int i = 0; i < _pages.Length; i++)
         {
             _pages[i].Visible = i == index;
-            _navButtons[i].BackColor = i == index ? DarkTheme.BgCardElevated : DarkTheme.BgSidebar;
-            _navButtons[i].ForeColor = i == index ? DarkTheme.TextPrimary : DarkTheme.TextSecondary;
+            var nav = _navButtons[i];
+            nav.IsActiveNav = i == index;
+            if (i == index)
+            {
+                nav.SetGradientStyle(
+                    Color.FromArgb(37, 99, 235),
+                    Color.FromArgb(59, 130, 246),
+                    Color.FromArgb(120, 180, 255),
+                    Color.White);
+            }
+            else
+            {
+                nav.SetGradientStyle(
+                    DarkTheme.BgSidebar,
+                    DarkTheme.BgSidebar,
+                    DarkTheme.BgSidebar,
+                    DarkTheme.TextSecondary);
+            }
         }
 
         if (index == 1) RefreshImpactAndSafetyView();
@@ -1276,40 +1319,41 @@ internal sealed class MainDashboardForm : Form
 
     public void RenderTickState(EngineTickState state)
     {
+        _latestRenderedState = state;
         var snap = state.Snapshot;
         var cfg = state.Config;
         var thresholds = cfg.GetEffectiveThresholds();
-        bool hasHangOrRescue = state.ActiveHangs.Count > 0 || state.SuspendedCount > 0;
+        bool hasActiveRescueOrAlertHang = state.SuspendedCount > 0 || (state.ActiveHangs.Count > 0 && snap.EngineState == GuardEngineState.Alerted);
         bool isLearning = state.Learning.State != LearningState.Off;
-        var accent = DarkTheme.GetStateAccent(snap.EngineState, cfg.DryRun, hasHangOrRescue, isLearning);
+        var accent = DarkTheme.GetStateAccent(snap.EngineState, cfg.DryRun, hasActiveRescueOrAlertHang, isLearning);
 
         string stateLabel = snap.EngineState switch
         {
             GuardEngineState.Paused => state.PausedUntilUtc.HasValue
-                ? $"⏸ PAUSED ({state.PausedUntilUtc.Value.ToLocalTime():HH:mm})"
-                : "⏸ PAUSED",
-            _ when isLearning => $"◈ LEARNING • {snap.CurrentPollIntervalMs}ms",
+                ? $"PAUSED ({state.PausedUntilUtc.Value.ToLocalTime():HH:mm})"
+                : "PAUSED",
+            _ when isLearning => $"LEARNING • {snap.CurrentPollIntervalMs}ms",
             GuardEngineState.Alerted => cfg.DryRun
-                ? $"◈ DRY-RUN ALERT • {snap.CurrentPollIntervalMs}ms"
-                : $"▲ ALERTED • {snap.CurrentPollIntervalMs}ms",
+                ? $"DRY-RUN ALERT • {snap.CurrentPollIntervalMs}ms"
+                : $"ALERTED • {snap.CurrentPollIntervalMs}ms",
             _ => cfg.DryRun
-                ? $"◈ DRY-RUN CALM • {snap.CurrentPollIntervalMs}ms"
-                : $"● CALM • {snap.CurrentPollIntervalMs}ms"
+                ? $"DRY-RUN CALM • {snap.CurrentPollIntervalMs}ms"
+                : $"CALM • {snap.CurrentPollIntervalMs}ms"
         };
 
-        _lblStatePill.Text = stateLabel;
-        _lblStatePill.ForeColor = accent;
-        _lblStatePill.BackColor = BlendColor(DarkTheme.BgHeader, accent, 0.16);
-
-        _lblContextPill.Text = $"Context: {state.Context.Label}";
-        _lblContextPill.ForeColor = state.Context.Mode == ContextMode.Work ? DarkTheme.SkyCyan : DarkTheme.Amber;
-        _lblContextPill.BackColor = DarkTheme.BgCardElevated;
+        _pillState.UpdateBadge(stateLabel, accent, showDot: true);
+        _pillContext.UpdateBadge($"Context: {state.Context.Label}",
+            state.Context.Mode == ContextMode.Work ? DarkTheme.SkyCyan : DarkTheme.Amber,
+            showDot: false,
+            customFill: DarkTheme.BgCardElevated);
 
         int activeCount = state.ActiveJournalEntries.Count;
         _btnRestoreAll.Text = $"Restore All ({activeCount})";
-        _btnRestoreAll.BackColor = activeCount > 0 ? DarkTheme.Indigo : Color.FromArgb(51, 65, 85);
+        if (activeCount > 0)
+            _btnRestoreAll.SetGradientStyle(DarkTheme.Indigo, Color.FromArgb(67, 56, 202), Color.FromArgb(129, 140, 248));
+        else
+            _btnRestoreAll.SetGradientStyle(DarkTheme.BgCardElevated, DarkTheme.BgCard, DarkTheme.BorderSubtle, DarkTheme.TextPrimary);
 
-        // Dynamic Banners
         if (state.Learning.State == LearningState.Learning || state.Learning.State == LearningState.ReadyForDecision)
         {
             _lblLearningText.Text = LearningModeEvaluator.FormatStatusText(state.Learning);
@@ -1352,35 +1396,34 @@ internal sealed class MainDashboardForm : Form
                 snap.TotalCpuPercent,
                 $"{snap.TotalCpuPercent:F1}%",
                 $"Alert > {thresholds.CpuAlertPercent:F0}% (for {thresholds.SustainedAlertSeconds:F1}s)",
-                snap.TotalCpuPercent > thresholds.CpuAlertPercent ? DarkTheme.Amber : DarkTheme.Emerald);
+                snap.TotalCpuPercent > thresholds.CpuAlertPercent ? DarkTheme.Amber : DarkTheme.BlueGlow);
 
             _cardRam.ThresholdLineValue = thresholds.MinAvailableRamPercent;
             _cardRam.PushSample(
                 snap.AvailableRamPercent,
-                $"{snap.AvailableRamPercent:F1}%  ({snap.AvailableRamGb:F1} GB)",
-                $"Alert < {thresholds.MinAvailableRamPercent:F0}% of {snap.TotalRamGb:F1} GB",
-                snap.AvailableRamPercent < thresholds.MinAvailableRamPercent ? DarkTheme.CoralRed : DarkTheme.SkyCyan);
+                $"{snap.AvailableRamPercent:F1}% ({snap.AvailableRamGb:F1} GB)",
+                $"Alert < {thresholds.MinAvailableRamPercent:F0}% (of {snap.TotalRamGb:F1} GB)",
+                snap.AvailableRamPercent < thresholds.MinAvailableRamPercent ? DarkTheme.CoralRed : DarkTheme.Emerald);
 
             _cardOvershoot.ThresholdLineValue = thresholds.MaxOvershootMs;
             _cardOvershoot.PushSample(
                 snap.SchedulerOvershootMs,
                 $"{snap.SchedulerOvershootMs:F1} ms",
                 $"50ms probe alert > {thresholds.MaxOvershootMs:F0} ms",
-                snap.SchedulerOvershootMs > thresholds.MaxOvershootMs ? DarkTheme.CoralRed : DarkTheme.Emerald);
+                snap.SchedulerOvershootMs > thresholds.MaxOvershootMs ? DarkTheme.CoralRed : DarkTheme.Indigo);
 
             _cardMitigations.PushSample(
                 activeCount,
                 $"{activeCount} active",
-                $"Foreground: {Truncate(snap.ForegroundAppName, 24)} ({snap.ForegroundCpuPercent:F1}%)",
-                activeCount > 0 ? DarkTheme.Amber : DarkTheme.Indigo);
+                $"Foreground: {Truncate(snap.ForegroundAppName, 22)} ({snap.ForegroundCpuPercent:F1}%)",
+                activeCount > 0 ? DarkTheme.Amber : DarkTheme.Emerald);
 
+            _latestProcesses = snap.Processes;
             UpdateProcessesGrid(snap.Processes);
         }
 
         if (_activePageIndex == 1)
-        {
             RefreshImpactAndSafetyView(state);
-        }
 
         if (_activePageIndex == 2 || state.ActiveHangs.Count != _latestHangs.Count)
         {
@@ -1412,11 +1455,20 @@ internal sealed class MainDashboardForm : Form
     private void UpdateProcessesGrid(IReadOnlyList<ProcessSample> processes)
     {
         int selectedPid = _gridProcesses.SelectedRows.Count > 0 &&
-                          int.TryParse(_gridProcesses.SelectedRows[0].Cells[0].Value?.ToString(), out int sp)
-            ? sp
+                          _gridProcesses.SelectedRows[0].Tag is ProcessSample selPs
+            ? selPs.Identity.Pid
             : -1;
 
-        var top = processes.Take(35).ToList();
+        string filter = _searchProcesses.InnerBox.Text.Trim();
+        IEnumerable<ProcessSample> query = processes;
+        if (!string.IsNullOrEmpty(filter))
+        {
+            query = processes.Where(p =>
+                p.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                p.Identity.Pid.ToString().Contains(filter, StringComparison.Ordinal));
+        }
+
+        var top = query.Take(35).ToList();
         _gridProcesses.SuspendLayout();
         try
         {
@@ -1429,22 +1481,12 @@ internal sealed class MainDashboardForm : Form
             {
                 var p = top[i];
                 var row = _gridProcesses.Rows[i];
-                row.Tag = string.IsNullOrEmpty(p.ToolTag) ? p.Identity.Name : p.ToolTag;
+                row.Tag = p;
                 row.Cells[0].Value = p.Identity.Pid;
                 row.Cells[1].Value = p.DisplayName;
                 row.Cells[2].Value = FormatRoleBadge(p);
                 row.Cells[3].Value = $"{p.CpuPercent:F1}%";
                 row.Cells[4].Value = $"{p.WorkingSetMb:F1}";
-
-                row.Cells[2].Style.ForeColor = p.RoleState switch
-                {
-                    ProcessRoleState.SuspendedRescue => DarkTheme.CoralRed,
-                    ProcessRoleState.ThrottledStage1 or ProcessRoleState.ThrottledStage2 or ProcessRoleState.ThrottledStage3 => DarkTheme.Amber,
-                    ProcessRoleState.ForegroundBoosted => DarkTheme.SkyCyan,
-                    ProcessRoleState.Foreground => DarkTheme.Emerald,
-                    ProcessRoleState.Protected or ProcessRoleState.Ignored => DarkTheme.TextMuted,
-                    _ => DarkTheme.TextSecondary
-                };
 
                 if (p.Identity.Pid == selectedPid)
                     row.Selected = true;
@@ -1456,9 +1498,144 @@ internal sealed class MainDashboardForm : Form
         }
     }
 
+    private void OnProcessesGridCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.RowIndex >= _gridProcesses.Rows.Count || e.Graphics is null)
+            return;
+
+        var row = _gridProcesses.Rows[e.RowIndex];
+        if (row.Tag is not ProcessSample p)
+            return;
+
+        // Custom Process column: Windows executable icon + process name
+        if (e.ColumnIndex == 1)
+        {
+            e.PaintBackground(e.ClipBounds, true);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var iconBmp = ProcessIconCache.GetIconBitmap(p.Identity.ExecutablePath);
+            int iconY = e.CellBounds.Y + (e.CellBounds.Height - 16) / 2;
+            int iconX = e.CellBounds.X + 8;
+
+            if (iconBmp is not null)
+            {
+                g.DrawImage(iconBmp, iconX, iconY, 16, 16);
+            }
+            else if (p.Identity.Name.StartsWith("FreezeGuard", StringComparison.OrdinalIgnoreCase))
+            {
+                VectorIcons.DrawBrandLogo(g, new Rectangle(iconX, iconY, 16, 16));
+            }
+            else
+            {
+                Color dotCol = p.IsProtected ? DarkTheme.Emerald : p.IsForeground ? DarkTheme.BlueGlow : DarkTheme.TextMuted;
+                VectorIcons.DrawGlyph(g, p.IsProtected ? AppGlyph.ShieldSolid : AppGlyph.CpuChip, new RectangleF(iconX + 1, iconY + 1, 14, 14), dotCol, 1.4f);
+            }
+
+            var textRect = new Rectangle(iconX + 22, e.CellBounds.Y, e.CellBounds.Width - 32, e.CellBounds.Height);
+            TextRenderer.DrawText(
+                g,
+                p.DisplayName,
+                DarkTheme.FontBody,
+                textRect,
+                DarkTheme.TextPrimary,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+
+            e.Handled = true;
+        }
+        // Custom Guard Status column: Colored Rounded Status Pill Badge
+        else if (e.ColumnIndex == 2)
+        {
+            e.PaintBackground(e.ClipBounds, true);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var (label, pillColor, glyph) = p.RoleState switch
+            {
+                ProcessRoleState.SuspendedRescue => ("Suspended", DarkTheme.CoralRed, (AppGlyph?)AppGlyph.Bolt),
+                ProcessRoleState.ThrottledStage3 => ("Stage 3 (1 Core)", DarkTheme.Amber, AppGlyph.Bolt),
+                ProcessRoleState.ThrottledStage2 => ("Stage 2 (Mem)", DarkTheme.Amber, AppGlyph.Bolt),
+                ProcessRoleState.ThrottledStage1 => ("Stage 1 (EcoQoS)", DarkTheme.Amber, AppGlyph.Bolt),
+                ProcessRoleState.HeadroomLimited => ("Headroom", DarkTheme.Amber, AppGlyph.Bolt),
+                ProcessRoleState.ForegroundBoosted => ("FG Boosted", DarkTheme.BlueGlow, AppGlyph.Star),
+                ProcessRoleState.Foreground => ("Foreground", DarkTheme.BlueGlow, AppGlyph.Star),
+                ProcessRoleState.Protected => ("Protected", DarkTheme.Emerald, AppGlyph.ShieldSolid),
+                ProcessRoleState.Ignored => ("Ignored", DarkTheme.SlateGray, AppGlyph.ShieldSolid),
+                _ => ("Normal", DarkTheme.SlateGray, null)
+            };
+
+            bool isNeutral = p.RoleState == ProcessRoleState.Normal;
+            Color bg = isNeutral
+                ? DarkTheme.BlendColor(DarkTheme.BgCard, DarkTheme.TextMuted, DarkTheme.IsLight ? 0.10 : 0.14)
+                : DarkTheme.BlendColor(DarkTheme.BgCard, pillColor, DarkTheme.IsLight ? 0.15 : 0.22);
+            Color rim = isNeutral
+                ? DarkTheme.BorderSubtle
+                : DarkTheme.BlendColor(DarkTheme.BorderSubtle, pillColor, 0.55);
+            Color fg = isNeutral ? DarkTheme.TextSecondary : pillColor;
+
+            int pillW = Math.Min(e.CellBounds.Width - 8, 134);
+            var pillRect = new Rectangle(e.CellBounds.X + 4, e.CellBounds.Y + 4, pillW, e.CellBounds.Height - 9);
+            using var path = DarkTheme.CreateRoundedRect(pillRect, pillRect.Height / 2);
+            using var fillBrush = new SolidBrush(bg);
+            using var rimPen = new Pen(rim, 1f);
+            g.FillPath(fillBrush, path);
+            g.DrawPath(rimPen, path);
+
+            int tx = pillRect.X + 8;
+            if (glyph.HasValue)
+            {
+                VectorIcons.DrawGlyph(g, glyph.Value, new RectangleF(tx, pillRect.Y + (pillRect.Height - 11) / 2f, 11, 11), fg, 1.4f);
+                tx += 14;
+            }
+            TextRenderer.DrawText(
+                g,
+                label,
+                DarkTheme.FontSmall,
+                new Rectangle(tx, pillRect.Y, pillRect.Right - tx - 6, pillRect.Height),
+                fg,
+                (glyph.HasValue ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter) | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+
+            e.Handled = true;
+        }
+    }
+
+    private void OnActionsGridCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.RowIndex >= _gridLiveActions.Rows.Count || e.Graphics is null)
+            return;
+        if (e.ColumnIndex != 0)
+            return;
+
+        var row = _gridLiveActions.Rows[e.RowIndex];
+        if (row.Tag is not ActionRecord rec)
+            return;
+
+        e.PaintBackground(e.ClipBounds, true);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Color dotColor = GetActionColor(rec);
+        float cy = e.CellBounds.Y + e.CellBounds.Height / 2f;
+        using var glow = new SolidBrush(Color.FromArgb(75, dotColor));
+        using var dot = new SolidBrush(dotColor);
+        g.FillEllipse(glow, e.CellBounds.X + 7, cy - 5, 10, 10);
+        g.FillEllipse(dot, e.CellBounds.X + 9, cy - 3, 6, 6);
+
+        var txtRect = new Rectangle(e.CellBounds.X + 22, e.CellBounds.Y, e.CellBounds.Width - 24, e.CellBounds.Height);
+        TextRenderer.DrawText(
+            g,
+            rec.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"),
+            DarkTheme.FontBody,
+            txtRect,
+            DarkTheme.TextSecondary,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+
+        e.Handled = true;
+    }
+
     private void RefreshImpactAndSafetyView(EngineTickState? state = null)
     {
-        state ??= _host.LatestState;
+        state ??= _latestRenderedState ?? _host.LatestState;
         var hist = _host.History.GetAll();
         var imp = state?.Impact ?? _host.ImpactTracker.Summarize(hist, TimeSpan.FromDays(7));
         var suggs = state?.Suggestions ?? ProfileSuggestionEngine.Analyze(hist, _host.ConfigStore.Current);
@@ -1485,9 +1662,7 @@ internal sealed class MainDashboardForm : Form
         {
             _gridSuggestions.Rows.Clear();
             if (suggs.Count == 0)
-            {
                 _gridSuggestions.Rows.Add("None yet", "—", "FreezeGuard will suggest Restrain or Ignore profiles automatically from repeated history.");
-            }
             else
             {
                 foreach (var s in suggs)
@@ -1503,8 +1678,8 @@ internal sealed class MainDashboardForm : Form
         }
 
         _lblSafetyBadge.Text = active.Count == 0
-            ? "● USER-MODE ONLY • 100% REVERSIBLE • JOURNAL CLEAN (0 ACTIVE MODIFICATIONS)"
-            : $"▲ USER-MODE ONLY • {active.Count} REVERSIBLE MODIFICATION(S) TRACKED IN WAL JOURNAL";
+            ? "● USER-MODE ONLY • 100% REVERSIBLE • JOURNAL CLEAN (0 ACTIVE)"
+            : $"▲ USER-MODE ONLY • {active.Count} REVERSIBLE MODIFICATION(S) TRACKED";
         _lblSafetyBadge.ForeColor = active.Count == 0 ? DarkTheme.Emerald : DarkTheme.Amber;
 
         _gridActiveMods.Rows.Clear();
@@ -1527,7 +1702,7 @@ internal sealed class MainDashboardForm : Form
 
     private void RefreshProtectedCatalog()
     {
-        string filter = _txtProtectedFilter.Text.Trim();
+        string filter = _searchProtected.InnerBox.Text.Trim();
         _listProtectedCatalog.BeginUpdate();
         try
         {
@@ -1578,7 +1753,10 @@ internal sealed class MainDashboardForm : Form
         if (_gridHangs.SelectedRows.Count == 0 || _gridHangs.SelectedRows[0].Tag is not HangDiagnosis diag)
             return;
 
-        _lblHangBadge.Text = $"[{diag.CategoryLabel.ToUpperInvariant()}]  {diag.WindowTitle} (PID {diag.Pid}, UI Thread {diag.UiThreadId})";
+        string pidPart = diag.WindowTitle.Contains($"PID {diag.Pid}", StringComparison.OrdinalIgnoreCase)
+            ? $"UI TID {diag.UiThreadId}"
+            : $"PID {diag.Pid}, UI TID {diag.UiThreadId}";
+        _lblHangBadge.Text = $"[{diag.CategoryLabel.ToUpperInvariant()}]  {diag.WindowTitle} ({pidPart})";
         _lblHangBadge.ForeColor = diag.Category == HangCategory.PossibleDeadlock ? DarkTheme.CoralRed : DarkTheme.Amber;
 
         var advice = HangAdvisor.Explain(diag);
@@ -1605,7 +1783,7 @@ internal sealed class MainDashboardForm : Form
         _chkRescueCandidates.Items.Clear();
         _rescueCandidateBacking.Clear();
 
-        var snap = _host.LatestState?.Snapshot;
+        var snap = (_latestRenderedState ?? _host.LatestState)?.Snapshot;
         if (snap is null) return;
 
         var candidates = snap.Processes
@@ -1663,18 +1841,14 @@ internal sealed class MainDashboardForm : Form
 
     private void UndoSelectedLiveAction()
     {
-        if (_gridLiveActions.SelectedRows.Count == 0)
-            return;
+        if (_gridLiveActions.SelectedRows.Count == 0) return;
         if (_gridLiveActions.SelectedRows[0].Tag is ActionRecord rec)
-        {
             _host.UndoAction(rec);
-        }
     }
 
     private void NeverTouchSelectedLiveAction()
     {
-        if (_gridLiveActions.SelectedRows.Count == 0)
-            return;
+        if (_gridLiveActions.SelectedRows.Count == 0) return;
         if (_gridLiveActions.SelectedRows[0].Tag is ActionRecord rec && rec.Pid > 0)
         {
             _host.NeverTouchApp(rec.ProcessName);
@@ -1684,7 +1858,7 @@ internal sealed class MainDashboardForm : Form
 
     private void RefreshRunningAppsDropdown()
     {
-        var snap = _host.LatestState?.Snapshot;
+        var snap = (_latestRenderedState ?? _host.LatestState)?.Snapshot;
         if (snap is null) return;
 
         var names = snap.Processes
@@ -1707,9 +1881,7 @@ internal sealed class MainDashboardForm : Form
     {
         _gridProfiles.Rows.Clear();
         foreach (var kv in _host.ConfigStore.Current.AppProfiles.OrderBy(k => k.Key))
-        {
             _gridProfiles.Rows.Add(kv.Key, kv.Value.ToString());
-        }
     }
 
     private void RefreshHistoryGrid()
@@ -1849,10 +2021,7 @@ internal sealed class MainDashboardForm : Form
         }
     }
 
-    public void AppendLabLog(string line)
-    {
-        _txtLabConsole.AppendText($"[{DateTime.Now:HH:mm:ss}] {line}{Environment.NewLine}");
-    }
+    public void AppendLabLog(string line) => _txtLabConsole.AppendText($"[{DateTime.Now:HH:mm:ss}] {line}{Environment.NewLine}");
 
     private void LoadInitialHistoryIntoFeed()
     {
@@ -1870,18 +2039,12 @@ internal sealed class MainDashboardForm : Form
 
         var row = _gridLiveActions.Rows[0];
         row.Tag = record;
-        row.Cells[1].Style.ForeColor = record.IsDryRun
-            ? DarkTheme.SkyCyan
-            : record.Kind switch
-            {
-                ActionKind.HangDetected or ActionKind.RescueSuspend => DarkTheme.CoralRed,
-                ActionKind.ThrottleStage1 or ActionKind.ThrottleStage2 or ActionKind.ThrottleStage3 => DarkTheme.Amber,
-                ActionKind.RestoreAll or ActionKind.RestoreProcess or ActionKind.WatchdogRecovery or ActionKind.UserUndo => DarkTheme.Emerald,
-                _ => DarkTheme.TextPrimary
-            };
+        row.Cells[1].Style.ForeColor = GetActionColor(record);
 
-        while (_gridLiveActions.Rows.Count > 120)
+        while (_gridLiveActions.Rows.Count > 50)
             _gridLiveActions.Rows.RemoveAt(_gridLiveActions.Rows.Count - 1);
+
+        _lblActionFooterCount.Text = $"Showing latest {_gridLiveActions.Rows.Count} actions";
     }
 
     public void ApplyThemePreference(bool lightTheme)
@@ -1895,18 +2058,15 @@ internal sealed class MainDashboardForm : Form
         _headerPanel.BackColor = DarkTheme.BgHeader;
         _sidebarPanel.BackColor = DarkTheme.BgSidebar;
         _contentHost.BackColor = DarkTheme.BgCanvas;
-        _lblBrand.ForeColor = DarkTheme.TextPrimary;
+        _actionFooterPanel.BackColor = DarkTheme.BgCard;
+        _lnkFullHistory.LinkColor = DarkTheme.SkyCyan;
+        _lnkFullHistory.ActiveLinkColor = DarkTheme.TextPrimary;
 
         ApplyThemeToControlsRecursive(_headerPanel);
         ApplyThemeToControlsRecursive(_sidebarPanel);
 
-        foreach (var (outer, body, title) in _sectionCards)
-        {
-            outer.BackColor = DarkTheme.BgCard;
-            body.BackColor = DarkTheme.BgCard;
-            title.ForeColor = DarkTheme.TextSecondary;
-            outer.Invalidate();
-        }
+        foreach (var gc in _glassCards)
+            gc.RefreshTheme();
 
         foreach (var page in _pages)
         {
@@ -1914,12 +2074,7 @@ internal sealed class MainDashboardForm : Form
             ApplyThemeToControlsRecursive(page);
         }
 
-        for (int i = 0; i < _pages.Length; i++)
-        {
-            _navButtons[i].BackColor = i == _activePageIndex ? DarkTheme.BgCardElevated : DarkTheme.BgSidebar;
-            _navButtons[i].ForeColor = i == _activePageIndex ? DarkTheme.TextPrimary : DarkTheme.TextSecondary;
-        }
-
+        SelectPage(_activePageIndex);
         if (_host.LatestState is not null)
             RenderTickState(_host.LatestState);
 
@@ -1931,32 +2086,24 @@ internal sealed class MainDashboardForm : Form
         foreach (Control c in parent.Controls)
         {
             if (c is DataGridView grid)
-            {
                 DarkTheme.ApplyThemeToGrid(grid);
-            }
-            else if (c is TableLayoutPanel tlp)
-            {
-                if (tlp.BackColor != Color.Transparent)
-                    tlp.BackColor = Equals(tlp.Tag, "card") ? DarkTheme.BgCard : DarkTheme.BgCanvas;
-            }
-            else if (c is FlowLayoutPanel flp)
-            {
-                if (flp.BackColor != Color.Transparent)
-                    flp.BackColor = DarkTheme.BgCard;
-            }
-            else if (c is Panel p && Equals(p.Tag, "input"))
-            {
-                p.BackColor = DarkTheme.BgInput;
-            }
+            else if (c is SearchBoxControl sb)
+                sb.RefreshTheme();
+            else if (c is TableLayoutPanel tlp && tlp.BackColor != Color.Transparent)
+                tlp.BackColor = Equals(tlp.Tag, "card") ? DarkTheme.BgCard : DarkTheme.BgCanvas;
+            else if (c is FlowLayoutPanel flp && flp.BackColor != Color.Transparent)
+                flp.BackColor = DarkTheme.BgCard;
+            else if (c is Panel p && Equals(p.Tag, "card"))
+                p.BackColor = DarkTheme.BgCard;
+            else if (c is Panel pIn && Equals(pIn.Tag, "input"))
+                pIn.BackColor = DarkTheme.BgInput;
             else if (c is Label lbl)
             {
                 string? tag = lbl.Tag as string;
-                if (tag == "secondary")
-                    lbl.ForeColor = DarkTheme.TextSecondary;
-                else if (tag != "semantic")
-                    lbl.ForeColor = DarkTheme.TextPrimary;
+                if (tag == "secondary") lbl.ForeColor = DarkTheme.TextSecondary;
+                else if (tag != "semantic") lbl.ForeColor = DarkTheme.TextPrimary;
             }
-            else if (c is TextBox tb)
+            else if (c is TextBox tb && tb.Parent is not SearchBoxControl)
             {
                 tb.BackColor = DarkTheme.BgInput;
                 tb.ForeColor = DarkTheme.TextPrimary;
@@ -1982,7 +2129,6 @@ internal sealed class MainDashboardForm : Form
             }
             else if (c is SparklineMetricCard card)
             {
-                card.BackColor = DarkTheme.BgCanvas;
                 card.Invalidate();
             }
 
@@ -1991,32 +2137,95 @@ internal sealed class MainDashboardForm : Form
         }
     }
 
+    private static void PaintCanvasGradient(Graphics g, Rectangle rect)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        using var baseBrush = new LinearGradientBrush(rect, DarkTheme.BgCanvas, DarkTheme.BgCanvasBottom, 35f);
+        g.FillRectangle(baseBrush, rect);
+
+        if (!DarkTheme.IsLight)
+        {
+            // Soft diagonal indigo glow matching the midnight glass aesthetic
+            using var path = new GraphicsPath();
+            path.AddEllipse(-rect.Width / 4, -rect.Height / 4, rect.Width, rect.Height);
+            using var pgb = new PathGradientBrush(path)
+            {
+                CenterColor = Color.FromArgb(24, 59, 130, 246),
+                SurroundColors = [Color.Transparent]
+            };
+            g.FillEllipse(pgb, -rect.Width / 4, -rect.Height / 4, rect.Width, rect.Height);
+        }
+    }
+
+    private static void PaintHeaderBackground(Graphics g, Rectangle rect)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        using var bg = new LinearGradientBrush(rect, DarkTheme.BgHeader, DarkTheme.BgCanvas, LinearGradientMode.Vertical);
+        g.FillRectangle(bg, rect);
+        using var div = new Pen(DarkTheme.GridLine, 1f);
+        g.DrawLine(div, 0, rect.Bottom - 1, rect.Right, rect.Bottom - 1);
+    }
+
+    private static void PaintSidebarBackground(Graphics g, Rectangle rect)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        using var bg = new LinearGradientBrush(rect, DarkTheme.BgSidebar, DarkTheme.BgCanvasBottom, LinearGradientMode.Vertical);
+        g.FillRectangle(bg, rect);
+        using var div = new Pen(DarkTheme.GridLine, 1f);
+        g.DrawLine(div, rect.Right - 1, 0, rect.Right - 1, rect.Bottom);
+    }
+
+    private static void PaintPanicCard(Graphics g, Rectangle rect)
+    {
+        if (rect.Width <= 10 || rect.Height <= 10) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new Rectangle(0, 0, rect.Width - 1, rect.Height - 1);
+        using var path = DarkTheme.CreateRoundedRect(r, 10);
+        using var bg = new SolidBrush(DarkTheme.BlendColor(DarkTheme.BgCard, DarkTheme.Amber, DarkTheme.IsLight ? 0.08 : 0.10));
+        using var pen = new Pen(DarkTheme.BlendColor(DarkTheme.BorderSubtle, DarkTheme.Amber, 0.35), 1f);
+        g.FillPath(bg, path);
+        g.DrawPath(pen, path);
+
+        VectorIcons.DrawGlyph(g, AppGlyph.Bolt, new RectangleF(10, 11, 14, 14), DarkTheme.Amber, 1.5f);
+        TextRenderer.DrawText(g, "Panic Stop:", DarkTheme.FontBodyBold, new Point(28, 9), DarkTheme.TextPrimary, TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, "Ctrl + Alt + Shift + F", DarkTheme.FontSmall, new Point(12, 30), DarkTheme.TextSecondary, TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, "Tabs: Ctrl+1-6 | Restore: Ctrl+R", DarkTheme.FontSmall, new Point(12, 46), DarkTheme.TextMuted, TextFormatFlags.NoPrefix);
+    }
+
+    private GlassCardPanel CreateGlassCard(string title, AppGlyph glyph, string? subtitle = null, Color? accent = null)
+    {
+        var card = new GlassCardPanel(title, glyph, subtitle, accent);
+        _glassCards.Add(card);
+        return card;
+    }
+
+    private static Color GetActionColor(ActionRecord record)
+    {
+        if (record.IsDryRun) return DarkTheme.SkyCyan;
+        return record.Kind switch
+        {
+            ActionKind.HangDetected or ActionKind.RescueSuspend => DarkTheme.CoralRed,
+            ActionKind.ThrottleStage1 or ActionKind.ThrottleStage2 or ActionKind.ThrottleStage3 => DarkTheme.Amber,
+            ActionKind.RestoreAll or ActionKind.RestoreProcess or ActionKind.WatchdogRecovery or ActionKind.UserUndo => DarkTheme.Emerald,
+            ActionKind.ForegroundBoost => DarkTheme.SkyCyan,
+            _ => DarkTheme.TextPrimary
+        };
+    }
+
     private static void DisableMnemonicsRecursive(Control root)
     {
         foreach (Control c in root.Controls)
         {
             switch (c)
             {
-                case Label lbl:
-                    lbl.UseMnemonic = false;
-                    break;
-                case Button btn:
-                    btn.UseMnemonic = false;
-                    break;
-                case CheckBox chk:
-                    chk.UseMnemonic = false;
-                    break;
+                case Label lbl: lbl.UseMnemonic = false; break;
+                case Button btn: btn.UseMnemonic = false; break;
+                case CheckBox chk: chk.UseMnemonic = false; break;
             }
             if (c.HasChildren)
                 DisableMnemonicsRecursive(c);
         }
     }
-
-    private static Color BlendColor(Color bg, Color fg, double alpha)
-        => Color.FromArgb(
-            (int)(bg.R * (1.0 - alpha) + fg.R * alpha),
-            (int)(bg.G * (1.0 - alpha) + fg.G * alpha),
-            (int)(bg.B * (1.0 - alpha) + fg.B * alpha));
 
     private void SyncControlsFromConfig()
     {
@@ -2061,54 +2270,17 @@ internal sealed class MainDashboardForm : Form
 
     private static string FormatRoleBadge(ProcessSample p) => p.RoleState switch
     {
-        ProcessRoleState.SuspendedRescue => "SUSPENDED (Rescue)",
-        ProcessRoleState.ThrottledStage3 => "Stage 3 (1 Core Free)",
-        ProcessRoleState.ThrottledStage2 => "Stage 2 (Low MemPrio)",
+        ProcessRoleState.SuspendedRescue => "Suspended",
+        ProcessRoleState.ThrottledStage3 => "Stage 3 (1 Core)",
+        ProcessRoleState.ThrottledStage2 => "Stage 2 (Mem)",
         ProcessRoleState.ThrottledStage1 => "Stage 1 (EcoQoS)",
-        ProcessRoleState.HeadroomLimited => "Headroom (1 Core Free)",
-        ProcessRoleState.ForegroundBoosted => "Foreground [Boosted]",
+        ProcessRoleState.HeadroomLimited => "Headroom",
+        ProcessRoleState.ForegroundBoosted => "FG Boosted",
         ProcessRoleState.Foreground => "Foreground",
-        ProcessRoleState.Ignored => "Ignored (Profile)",
+        ProcessRoleState.Ignored => "Ignored",
         ProcessRoleState.Protected => "Protected",
-        _ => p.Profile != AppProfileMode.Normal ? $"Normal [{p.Profile}]" : "Normal"
+        _ => "Normal"
     };
-
-    private Panel CreateSectionCard(string title, out Panel bodyPanel)
-    {
-        var outer = new Panel
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(6),
-            Padding = new Padding(12, 10, 12, 12),
-            BackColor = DarkTheme.BgCard
-        };
-        outer.Paint += (_, e) =>
-        {
-            using var pen = new Pen(DarkTheme.BorderSubtle, 1f);
-            e.Graphics.DrawRectangle(pen, 0, 0, outer.Width - 1, outer.Height - 1);
-        };
-
-        var lbl = new Label
-        {
-            Dock = DockStyle.Top,
-            Height = 24,
-            Text = title,
-            Font = DarkTheme.FontSmall,
-            ForeColor = DarkTheme.TextSecondary
-        };
-
-        bodyPanel = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = DarkTheme.BgCard,
-            Padding = new Padding(0, 4, 0, 0)
-        };
-
-        outer.Controls.Add(bodyPanel);
-        outer.Controls.Add(lbl);
-        _sectionCards.Add((outer, bodyPanel, lbl));
-        return outer;
-    }
 
     private static CheckBox CreateHeaderCheck(string text) => new()
     {
@@ -2156,9 +2328,6 @@ internal sealed class MainDashboardForm : Form
         table.Controls.Add(control, 1, row);
     }
 
-    private static decimal ClampDec(double v, NumericUpDown num)
-        => Math.Clamp((decimal)v, num.Minimum, num.Maximum);
-
-    private static string Truncate(string s, int max)
-        => s.Length <= max ? s : s[..(max - 1)] + "…";
+    private static decimal ClampDec(double v, NumericUpDown num) => Math.Clamp((decimal)v, num.Minimum, num.Maximum);
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 }

@@ -29,7 +29,7 @@ public sealed class ProcessSafetyPolicy
         "Magnify.exe", "Narrator.exe", "osk.exe",
 
         // Audio drivers / mixers (never cause audio glitches)
-        "RtkAudUService64.exe", "RtkNGUI64.exe", "NahimicService.exe", " Nahimic3.exe",
+        "RtkAudUService64.exe", "RtkNGUI64.exe", "NahimicService.exe", "Nahimic3.exe",
         "DolbyDAX2API.exe", "voicemeeter.exe", "voicemeeterpro.exe", "voicemeeter8x64.exe",
 
         // Security, Defender & Antivirus
@@ -140,4 +140,7 @@ public sealed class ProcessSafetyPolicy
             return false;
         return true;
     }
+
+    public static IReadOnlyList<string> GetCriticalProcessCatalog()
+        => CriticalProcessNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
 }

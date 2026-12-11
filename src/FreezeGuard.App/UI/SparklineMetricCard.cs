@@ -5,7 +5,7 @@ using System.Windows.Forms;
 namespace FreezeGuard.App.UI;
 
 /// <summary>
-/// Double-buffered dark telemetry card with live antialiased 60-sample sparkline and optional threshold line.
+/// Double-buffered telemetry card with live antialiased 60-sample sparkline and optional threshold line.
 /// </summary>
 internal sealed class SparklineMetricCard : Control
 {
@@ -43,7 +43,7 @@ internal sealed class SparklineMetricCard : Control
         SubtitleText = subtitle;
         AccentColor = accent;
 
-        if ( Visible )
+        if (Visible)
             Invalidate();
     }
 
@@ -63,34 +63,34 @@ internal sealed class SparklineMetricCard : Control
         g.FillPath(cardBrush, cardPath);
         g.DrawPath(borderPen, cardPath);
 
-        // Left accent bar strip
         using var stripBrush = new SolidBrush(AccentColor);
         g.FillRectangle(stripBrush, new Rectangle(rect.X, rect.Y + 10, 3, 28));
 
-        // Title, primary value, subtitle
         TextRenderer.DrawText(
             g,
             MetricTitle,
             DarkTheme.FontSmall,
             new Point(rect.X + 14, rect.Y + 10),
-            DarkTheme.TextSecondary);
+            DarkTheme.TextSecondary,
+            TextFormatFlags.NoPrefix);
 
         TextRenderer.DrawText(
             g,
             PrimaryValueText,
             DarkTheme.FontMetricValue,
             new Point(rect.X + 12, rect.Y + 26),
-            DarkTheme.TextPrimary);
+            DarkTheme.TextPrimary,
+            TextFormatFlags.NoPrefix);
 
         TextRenderer.DrawText(
             g,
             SubtitleText,
             DarkTheme.FontSmall,
-            new Point(rect.X + 14, rect.Y + 62),
-            DarkTheme.TextMuted);
+            new Point(rect.X + 14, rect.Y + 60),
+            DarkTheme.TextMuted,
+            TextFormatFlags.NoPrefix);
 
-        // Sparkline area at bottom
-        var chartRect = new Rectangle(rect.X + 12, rect.Y + 80, rect.Width - 24, rect.Height - 90);
+        var chartRect = new Rectangle(rect.X + 12, rect.Y + 78, rect.Width - 24, rect.Height - 88);
         if (chartRect.Height < 14 || chartRect.Width < 20 || _samples.Count < 2)
             return;
 
@@ -105,11 +105,10 @@ internal sealed class SparklineMetricCard : Control
         }
         if (maxScale <= 0) maxScale = 100.0;
 
-        // Threshold reference dashed line
         if (ThresholdLineValue.HasValue && ThresholdLineValue.Value > 0 && ThresholdLineValue.Value <= maxScale)
         {
             float ty = chartRect.Bottom - (float)(ThresholdLineValue.Value / maxScale * chartRect.Height);
-            using var dashPen = new Pen(Color.FromArgb(90, AccentColor), 1f) { DashStyle = DashStyle.Dash };
+            using var dashPen = new Pen(Color.FromArgb(110, AccentColor), 1f) { DashStyle = DashStyle.Dash };
             g.DrawLine(dashPen, chartRect.Left, ty, chartRect.Right, ty);
         }
 

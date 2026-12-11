@@ -18,10 +18,38 @@ public sealed class StagedMitigationController
 
     // Tracks last dry-run log per (UniqueKey, Stage) to prevent log spam at 500ms polling
     private readonly Dictionary<string, DateTimeOffset> _dryRunCooldowns = [];
+    // Tracks temporary per-process cooldowns after a user Undo so FreezeGuard doesn't immediately re-throttle
+    private readonly Dictionary<string, DateTimeOffset> _undoSuppressUntilUtc = [];
+    private readonly object _suppressSync = new();
     // Minimum gap before escalating the same process from Stage 1 -> Stage 2 -> Stage 3
     private readonly TimeSpan _stageEscalationDelay;
 
     public bool AllowMultiStageEscalation { get; set; } = true;
+
+    public void SuppressProcessTemporarily(int pid, long startTimeUtcTicks, TimeSpan duration)
+    {
+        if (pid <= 0) return;
+        string key = $"{pid}:{startTimeUtcTicks}";
+        lock (_suppressSync)
+        {
+            _undoSuppressUntilUtc[key] = DateTimeOffset.UtcNow.Add(duration);
+        }
+    }
+
+    private bool IsTemporarilySuppressed(string uniqueKey, DateTimeOffset now)
+    {
+        lock (_suppressSync)
+        {
+            if (!_undoSuppressUntilUtc.TryGetValue(uniqueKey, out var until))
+                return false;
+            if (now >= until)
+            {
+                _undoSuppressUntilUtc.Remove(uniqueKey);
+                return false;
+            }
+            return true;
+        }
+    }
 
     public StagedMitigationController(
         ProcessSafetyPolicy safetyPolicy,
@@ -160,6 +188,9 @@ public sealed class StagedMitigationController
 
         foreach (var target in targets)
         {
+            if (IsTemporarilySuppressed(target.Identity.UniqueKey, now))
+                continue;
+
             activeJournal.TryGetValue(target.Identity.UniqueKey, out var existingEntry);
             if (existingEntry?.IsSuspended == true)
                 continue;

@@ -7,17 +7,22 @@ namespace FreezeGuard.App.UI;
 
 /// <summary>
 /// Member 4: Always-on WinForms System Tray application context.
-/// Updates dynamic state-colored shield icon, hosts quick-toggle context menu,
-/// and surfaces non-intrusive tray notifications when minimized.
+/// - Left-click tray icon -> opens compact TrayFlyoutForm.
+/// - Double-click tray icon -> opens full Dashboard.
+/// - Right-click -> quick context menu.
+/// - Surfacing non-stealing ActionToastForm popups with 1-click Undo / Never Touch.
 /// </summary>
 internal sealed class TrayApplicationContext : ApplicationContext
 {
     private readonly FreezeGuardHost _host;
     private readonly NotifyIcon _notifyIcon;
     private readonly MainDashboardForm _dashboard;
+    private readonly TrayFlyoutForm _flyout;
+    private ActionToastForm? _activeToast;
 
     private readonly ToolStripMenuItem _mnuStateHeader;
     private readonly ToolStripMenuItem _mnuPause;
+    private readonly ToolStripMenuItem _mnuPause1h;
     private readonly ToolStripMenuItem _mnuDryRun;
     private readonly ToolStripMenuItem _mnuModeLight;
     private readonly ToolStripMenuItem _mnuModeBalanced;
@@ -26,7 +31,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private Color _currentIconColor = DarkTheme.Emerald;
     private bool _currentIconDryRun;
     private Icon _activeTrayIcon;
-    private DateTimeOffset _lastBalloonUtc = DateTimeOffset.MinValue;
     private bool _exiting;
 
     public TrayApplicationContext(FreezeGuardHost host, bool startMinimizedToTray)
@@ -55,18 +59,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
         mnuOpen.Click += (_, _) => ShowDashboard();
 
-        _mnuPause = new ToolStripMenuItem("Pause Protection")
-        {
-            CheckOnClick = false,
-            ForeColor = DarkTheme.TextPrimary
-        };
+        _mnuPause = new ToolStripMenuItem("Pause Protection") { ForeColor = DarkTheme.TextPrimary };
         _mnuPause.Click += (_, _) => _host.SetPaused(!_host.IsPaused);
 
-        _mnuDryRun = new ToolStripMenuItem("Dry-Run Mode (Log Only)")
-        {
-            CheckOnClick = false,
-            ForeColor = DarkTheme.TextPrimary
-        };
+        _mnuPause1h = new ToolStripMenuItem("Pause for 1 Hour") { ForeColor = DarkTheme.TextPrimary };
+        _mnuPause1h.Click += (_, _) => _host.PauseFor(TimeSpan.FromHours(1));
+
+        _mnuDryRun = new ToolStripMenuItem("Dry-Run Mode (Log Only)") { ForeColor = DarkTheme.TextPrimary };
         _mnuDryRun.Click += (_, _) => _host.SetDryRun(!_host.ConfigStore.Current.DryRun);
 
         var mnuModes = new ToolStripMenuItem("Global Mode") { ForeColor = DarkTheme.TextPrimary };
@@ -87,12 +86,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
             new ToolStripSeparator(),
             mnuOpen,
             _mnuPause,
+            _mnuPause1h,
             _mnuDryRun,
             mnuModes,
             new ToolStripSeparator(),
             mnuRestoreAll,
             mnuExit
         ]);
+
+        _dashboard = new MainDashboardForm(_host, RequestFullExit);
+        _flyout = new TrayFlyoutForm(_host, () => ShowDashboard());
 
         _notifyIcon = new NotifyIcon
         {
@@ -101,12 +104,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ContextMenuStrip = menu,
             Visible = true
         };
-        _notifyIcon.DoubleClick += (_, _) => ShowDashboard();
-        _notifyIcon.BalloonTipClicked += (_, _) => ShowDashboard();
-
-        _dashboard = new MainDashboardForm(_host, RequestFullExit);
+        _notifyIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_flyout.Visible) _flyout.Hide();
+                else _flyout.PositionNearTrayAndShow(_host.LatestState);
+            }
+        };
+        _notifyIcon.DoubleClick += (_, _) => { _flyout.Hide(); ShowDashboard(); };
 
         _host.StateUpdated += OnHostStateUpdated;
+        _host.ToastRequested += OnHostToastRequested;
         _host.Start();
 
         if (!startMinimizedToTray)
@@ -115,9 +124,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void ShowDashboard()
+    private void ShowDashboard(int? pageIndex = null)
     {
         if (_dashboard.IsDisposed) return;
+        if (pageIndex.HasValue)
+            _dashboard.SelectPage(pageIndex.Value);
         if (!_dashboard.Visible)
             _dashboard.Show();
         if (_dashboard.WindowState == FormWindowState.Minimized)
@@ -130,10 +141,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         if (_exiting || _dashboard.IsDisposed) return;
         if (!_dashboard.IsHandleCreated)
-        {
-            // Force handle creation once so BeginInvoke marshals onto the WinForms UI thread cleanly even when hidden
             _ = _dashboard.Handle;
-        }
 
         try
         {
@@ -144,6 +152,53 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void OnHostToastRequested(ToastRequest request)
+    {
+        if (_exiting || _dashboard.IsDisposed) return;
+        if (!_dashboard.IsHandleCreated)
+            _ = _dashboard.Handle;
+
+        try
+        {
+            _dashboard.BeginInvoke(() => ShowToastOnMainThread(request));
+        }
+        catch
+        {
+        }
+    }
+
+    private void ShowToastOnMainThread(ToastRequest request)
+    {
+        if (_exiting) return;
+        if (_activeToast is { IsDisposed: false })
+        {
+            _activeToast.Close();
+            _activeToast.Dispose();
+        }
+
+        _activeToast = new ActionToastForm(
+            request,
+            onUndo: r =>
+            {
+                _host.UndoAction(new ActionRecord(
+                    Guid.NewGuid(), DateTimeOffset.UtcNow, ActionKind.ThrottleStage1, false,
+                    r.Pid, r.ProcessStartTimeUtcTicks, r.ProcessName, "", "", "", "", true));
+            },
+            onNeverTouch: r =>
+            {
+                _host.NeverTouchApp(r.ProcessName);
+                _host.UndoAction(new ActionRecord(
+                    Guid.NewGuid(), DateTimeOffset.UtcNow, ActionKind.ThrottleStage1, false,
+                    r.Pid, r.ProcessStartTimeUtcTicks, r.ProcessName, "", "", "", "", true));
+            },
+            onOpenHangDoctor: () => ShowDashboard(pageIndex: 2),
+            onApproveHeadroom: () => _host.ApproveHeadroomForCurrentSaturator(),
+            onEnableLiveProtection: () => _host.ApplyLearningDecision(enableLiveProtection: true),
+            onOpenDashboard: () => ShowDashboard(pageIndex: 1));
+
+        _activeToast.Show();
+    }
+
     private void UpdateTrayUiOnMainThread(EngineTickState state)
     {
         if (_exiting) return;
@@ -151,7 +206,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var snap = state.Snapshot;
         var cfg = state.Config;
         bool hasHangOrRescue = state.ActiveHangs.Count > 0 || state.SuspendedCount > 0;
-        var targetColor = DarkTheme.GetStateAccent(snap.EngineState, cfg.DryRun, hasHangOrRescue);
+        bool isLearning = state.Learning.State != LearningState.Off;
+        var targetColor = DarkTheme.GetStateAccent(snap.EngineState, cfg.DryRun, hasHangOrRescue, isLearning);
 
         if (targetColor != _currentIconColor || cfg.DryRun != _currentIconDryRun)
         {
@@ -165,39 +221,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _currentIconDryRun = cfg.DryRun;
         }
 
-        string tooltip = $"FreezeGuard [{snap.EngineState}] CPU {snap.TotalCpuPercent:F0}% | Free RAM {snap.AvailableRamPercent:F0}% | Active: {state.ActiveJournalEntries.Count}";
+        string tooltip = $"FreezeGuard [{snap.EngineState}] CPU {snap.TotalCpuPercent:F0}% | RAM {snap.AvailableRamPercent:F0}% | Active: {state.ActiveJournalEntries.Count}";
         _notifyIcon.Text = tooltip.Length <= 63 ? tooltip : tooltip[..63];
 
-        _mnuStateHeader.Text = $"State: {snap.EngineState} • {cfg.GlobalMode} ({state.ActiveJournalEntries.Count} modified)";
+        _mnuStateHeader.Text = $"State: {snap.EngineState} • {state.Context.Label} ({state.ActiveJournalEntries.Count} modified)";
         _mnuPause.Checked = _host.IsPaused;
         _mnuDryRun.Checked = cfg.DryRun;
         _mnuModeLight.Checked = cfg.GlobalMode == GlobalGuardMode.Light;
         _mnuModeBalanced.Checked = cfg.GlobalMode == GlobalGuardMode.Balanced;
         _mnuModeAggressive.Checked = cfg.GlobalMode == GlobalGuardMode.Aggressive;
 
-        // Surface helpful tray notification if dashboard is hidden and a Hang or Headroom prompt triggers
-        if (!_dashboard.Visible && (DateTimeOffset.UtcNow - _lastBalloonUtc) > TimeSpan.FromSeconds(25))
-        {
-            if (state.ActiveHangs.Count > 0)
-            {
-                var h = state.ActiveHangs[0];
-                _lastBalloonUtc = DateTimeOffset.UtcNow;
-                _notifyIcon.ShowBalloonTip(
-                    4000,
-                    $"Hang Doctor: {h.CategoryLabel}",
-                    $"{h.WindowTitle} is Not Responding. Click to inspect Wait Chain or use Rescue.",
-                    ToolTipIcon.Warning);
-            }
-            else if (state.Alert.HeadroomPromptEligible && state.Alert.ForegroundSaturator is { } fg)
-            {
-                _lastBalloonUtc = DateTimeOffset.UtcNow;
-                _notifyIcon.ShowBalloonTip(
-                    4000,
-                    "FreezeGuard Headroom Offer",
-                    $"Active app {fg.DisplayName} is saturating CPU ({fg.CpuPercent:F0}%). Click to reserve 1 core for Windows.",
-                    ToolTipIcon.Info);
-            }
-        }
+        if (_flyout.Visible)
+            _flyout.RefreshFromState(state);
     }
 
     private void RequestFullExit()
@@ -206,7 +241,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _exiting = true;
 
         _host.StateUpdated -= OnHostStateUpdated;
+        _host.ToastRequested -= OnHostToastRequested;
         _notifyIcon.Visible = false;
+
+        if (_activeToast is { IsDisposed: false })
+        {
+            _activeToast.Close();
+            _activeToast.Dispose();
+        }
+        _flyout.Close();
+        _flyout.Dispose();
 
         _dashboard.AllowTrueClose = true;
         _dashboard.Close();

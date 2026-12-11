@@ -41,7 +41,9 @@ public enum ActionKind
     RestoreAll = 9,
     WatchdogRecovery = 10,
     HangDetected = 11,
-    AlertStateChanged = 12
+    AlertStateChanged = 12,
+    UserUndo = 13,
+    ContextChanged = 14
 }
 
 public sealed record ActionRecord(
@@ -90,7 +92,9 @@ public sealed class JournalEntry
 
 public sealed class JournalDocument
 {
-    public int SchemaVersion { get; set; } = 1;
+    public const int CurrentSchemaVersion = 2;
+
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public int OwnerEnginePid { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<JournalEntry> Entries { get; set; } = [];

@@ -39,6 +39,15 @@ OpenThreadWaitChainSession
 CloseThreadWaitChainSession
 GetThreadWaitChain
 RegisterWaitChainCOMCallback
+SHQueryUserNotificationState
+QUERY_USER_NOTIFICATION_STATE
+GetLastInputInfo
+LASTINPUTINFO
+GetSystemPowerStatus
+SYSTEM_POWER_STATUS
+RegisterHotKey
+UnregisterHotKey
+HOT_KEY_MODIFIERS
 CreateMutexW
 OpenMutexW
 ReleaseMutex

@@ -1,8 +1,12 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using FreezeGuard.Core.Contracts;
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.System.Power;
 using Windows.Win32.System.Threading;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.Shell;
 using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
 
 namespace FreezeGuard.Engine.Native;
@@ -228,5 +232,129 @@ public static unsafe class Win32Helpers
             return true;
         _ = DWMWA_CLOAKED;
         return false;
+    }
+
+    /// <summary>
+    /// Enables Windows EcoQoS (Execution Speed Power Throttling) on FreezeGuard's own process
+    /// so background polling runs on efficiency cores with minimal power/CPU impact.
+    /// </summary>
+    public static bool TryEnableSelfEcoQoS()
+    {
+        try
+        {
+            var eco = new PROCESS_POWER_THROTTLING_STATE
+            {
+                Version = 1,
+                ControlMask = 0x1,
+                StateMask = 0x1
+            };
+            return PInvoke.SetProcessInformation(
+                PInvoke.GetCurrentProcess(),
+                PROCESS_INFORMATION_CLASS.ProcessPowerThrottling,
+                &eco,
+                (uint)sizeof(PROCESS_POWER_THROTTLING_STATE));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static double GetUserIdleSeconds()
+    {
+        try
+        {
+            var info = new LASTINPUTINFO { cbSize = (uint)sizeof(LASTINPUTINFO) };
+            if (!PInvoke.GetLastInputInfo(ref info))
+                return 0.0;
+
+            uint nowTick = unchecked((uint)Environment.TickCount);
+            uint elapsedMs = unchecked(nowTick - info.dwTime);
+            return elapsedMs / 1000.0;
+        }
+        catch
+        {
+            return 0.0;
+        }
+    }
+
+    public static SystemContextSnapshot QuerySystemContext()
+    {
+        int notifyState = 5; // QUNS_ACCEPTS_NOTIFICATIONS
+        try
+        {
+            if (PInvoke.SHQueryUserNotificationState(out var qstate).Succeeded)
+                notifyState = (int)qstate;
+        }
+        catch
+        {
+        }
+
+        bool batterySaver = false;
+        bool onBattery = false;
+        try
+        {
+            if (PInvoke.GetSystemPowerStatus(out var pwr))
+            {
+                onBattery = pwr.ACLineStatus == 0;
+                batterySaver = (pwr.SystemStatusFlag & 1) != 0;
+            }
+        }
+        catch
+        {
+        }
+
+        double idleSec = GetUserIdleSeconds();
+
+        // QUNS values (shellapi.h):
+        // 3 = QUNS_RUNNING_D3D_FULL_SCREEN (exclusive D3D game),
+        // 4 = QUNS_PRESENTATION_MODE, 5 = QUNS_ACCEPTS_NOTIFICATIONS
+        ContextMode mode;
+        bool isQuiet;
+        if (notifyState == 4)
+        {
+            mode = ContextMode.Presentation;
+            isQuiet = true;
+        }
+        else if (notifyState == 3)
+        {
+            mode = ContextMode.Gaming;
+            isQuiet = true;
+        }
+        else if (batterySaver)
+        {
+            mode = ContextMode.BatterySaver;
+            isQuiet = false;
+        }
+        else
+        {
+            mode = ContextMode.Work;
+            isQuiet = false;
+        }
+
+        return new SystemContextSnapshot(
+            Mode: mode,
+            IsQuiet: isQuiet,
+            NotificationState: notifyState,
+            BatterySaver: batterySaver,
+            OnBattery: onBattery,
+            IdleSeconds: Math.Round(idleSec, 1));
+    }
+
+    public static bool RegisterPanicHotkey(IntPtr hwnd, int hotkeyId)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        // Ctrl + Alt + Shift + F
+        return PInvoke.RegisterHotKey(
+            new HWND(hwnd),
+            hotkeyId,
+            HOT_KEY_MODIFIERS.MOD_CONTROL | HOT_KEY_MODIFIERS.MOD_ALT | HOT_KEY_MODIFIERS.MOD_SHIFT,
+            (uint)'F');
+    }
+
+    public static void UnregisterPanicHotkey(IntPtr hwnd, int hotkeyId)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        try { PInvoke.UnregisterHotKey(new HWND(hwnd), hotkeyId); } catch { }
     }
 }

@@ -12,40 +12,86 @@ namespace FreezeGuard.App.UI;
 
 internal static class DarkTheme
 {
-    public static readonly Color BgCanvas = Color.FromArgb(15, 20, 28);
-    public static readonly Color BgSidebar = Color.FromArgb(19, 26, 37);
-    public static readonly Color BgHeader = Color.FromArgb(20, 27, 39);
-    public static readonly Color BgCard = Color.FromArgb(24, 33, 47);
-    public static readonly Color BgCardElevated = Color.FromArgb(31, 42, 60);
-    public static readonly Color BgInput = Color.FromArgb(14, 19, 27);
-    public static readonly Color BorderSubtle = Color.FromArgb(42, 56, 76);
+    public static bool IsLight { get; private set; }
 
-    public static readonly Color TextPrimary = Color.FromArgb(241, 245, 249);
-    public static readonly Color TextSecondary = Color.FromArgb(148, 163, 184);
-    public static readonly Color TextMuted = Color.FromArgb(100, 116, 139);
+    public static Color BgCanvas { get; private set; } = Color.FromArgb(15, 20, 28);
+    public static Color BgSidebar { get; private set; } = Color.FromArgb(19, 26, 37);
+    public static Color BgHeader { get; private set; } = Color.FromArgb(20, 27, 39);
+    public static Color BgCard { get; private set; } = Color.FromArgb(24, 33, 47);
+    public static Color BgCardElevated { get; private set; } = Color.FromArgb(31, 42, 60);
+    public static Color BgInput { get; private set; } = Color.FromArgb(14, 19, 27);
+    public static Color BorderSubtle { get; private set; } = Color.FromArgb(42, 56, 76);
 
-    public static readonly Color Emerald = Color.FromArgb(16, 185, 129);
-    public static readonly Color Amber = Color.FromArgb(245, 158, 11);
-    public static readonly Color CoralRed = Color.FromArgb(239, 68, 68);
-    public static readonly Color SkyCyan = Color.FromArgb(56, 189, 248);
-    public static readonly Color Indigo = Color.FromArgb(99, 102, 241);
-    public static readonly Color SlateGray = Color.FromArgb(100, 116, 139);
+    public static Color TextPrimary { get; private set; } = Color.FromArgb(241, 245, 249);
+    public static Color TextSecondary { get; private set; } = Color.FromArgb(148, 163, 184);
+    public static Color TextMuted { get; private set; } = Color.FromArgb(100, 116, 139);
+
+    public static Color GridAltRow { get; private set; } = Color.FromArgb(21, 29, 42);
+    public static Color GridSelection { get; private set; } = Color.FromArgb(38, 56, 84);
+    public static Color GridLine { get; private set; } = Color.FromArgb(33, 44, 61);
+
+    public static Color Emerald => IsLight ? Color.FromArgb(5, 150, 105) : Color.FromArgb(16, 185, 129);
+    public static Color Amber => IsLight ? Color.FromArgb(217, 119, 6) : Color.FromArgb(245, 158, 11);
+    public static Color CoralRed => IsLight ? Color.FromArgb(220, 38, 38) : Color.FromArgb(239, 68, 68);
+    public static Color SkyCyan => IsLight ? Color.FromArgb(2, 132, 199) : Color.FromArgb(56, 189, 248);
+    public static Color Indigo => IsLight ? Color.FromArgb(79, 70, 229) : Color.FromArgb(99, 102, 241);
+    public static Color SlateGray => Color.FromArgb(100, 116, 139);
 
     public static readonly Font FontTitle = new("Segoe UI Semibold", 13f, FontStyle.Bold);
-    public static readonly Font FontSection = new("Segoe UI Semibold", 10.5f, FontStyle.Bold);
+    public static readonly Font FontSection = new("Segoe UI Semibold", 10f, FontStyle.Bold);
     public static readonly Font FontBody = new("Segoe UI", 9.25f, FontStyle.Regular);
     public static readonly Font FontBodyBold = new("Segoe UI Semibold", 9.25f, FontStyle.Bold);
     public static readonly Font FontSmall = new("Segoe UI", 8.25f, FontStyle.Regular);
-    public static readonly Font FontMetricValue = new("Segoe UI Semibold", 18f, FontStyle.Bold);
+    public static readonly Font FontMetricValue = new("Segoe UI Semibold", 17f, FontStyle.Bold);
     public static readonly Font FontMono = new("Consolas", 9f, FontStyle.Regular);
 
-    public static unsafe void ApplyNativeDarkTitleBar(IntPtr hwnd)
+    public static void SetLightMode(bool light)
+    {
+        IsLight = light;
+        if (light)
+        {
+            BgCanvas = Color.FromArgb(243, 246, 250);
+            BgSidebar = Color.FromArgb(232, 238, 246);
+            BgHeader = Color.FromArgb(255, 255, 255);
+            BgCard = Color.FromArgb(255, 255, 255);
+            BgCardElevated = Color.FromArgb(226, 234, 245);
+            BgInput = Color.FromArgb(248, 250, 252);
+            BorderSubtle = Color.FromArgb(203, 213, 225);
+
+            TextPrimary = Color.FromArgb(15, 23, 42);
+            TextSecondary = Color.FromArgb(71, 85, 105);
+            TextMuted = Color.FromArgb(100, 116, 139);
+
+            GridAltRow = Color.FromArgb(248, 250, 252);
+            GridSelection = Color.FromArgb(219, 234, 254);
+            GridLine = Color.FromArgb(226, 232, 240);
+        }
+        else
+        {
+            BgCanvas = Color.FromArgb(15, 20, 28);
+            BgSidebar = Color.FromArgb(19, 26, 37);
+            BgHeader = Color.FromArgb(20, 27, 39);
+            BgCard = Color.FromArgb(24, 33, 47);
+            BgCardElevated = Color.FromArgb(31, 42, 60);
+            BgInput = Color.FromArgb(14, 19, 27);
+            BorderSubtle = Color.FromArgb(42, 56, 76);
+
+            TextPrimary = Color.FromArgb(241, 245, 249);
+            TextSecondary = Color.FromArgb(148, 163, 184);
+            TextMuted = Color.FromArgb(100, 116, 139);
+
+            GridAltRow = Color.FromArgb(21, 29, 42);
+            GridSelection = Color.FromArgb(38, 56, 84);
+            GridLine = Color.FromArgb(33, 44, 61);
+        }
+    }
+
+    public static unsafe void ApplyNativeDarkTitleBar(IntPtr hwnd, bool dark = true)
     {
         if (hwnd == IntPtr.Zero) return;
         try
         {
-            int useDark = 1;
-            // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+ including 19045, and Win11)
+            int useDark = dark ? 1 : 0;
             PInvoke.DwmSetWindowAttribute(
                 new HWND(hwnd),
                 (DWMWINDOWATTRIBUTE)20,
@@ -74,7 +120,8 @@ internal static class DarkTheme
             BackColor = backColor,
             ForeColor = Color.White,
             Font = FontBodyBold,
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            UseMnemonic = false
         };
         btn.FlatAppearance.BorderSize = 1;
         btn.FlatAppearance.BorderColor = Color.FromArgb(
@@ -89,10 +136,8 @@ internal static class DarkTheme
         var grid = new DataGridView
         {
             Dock = DockStyle.Fill,
-            BackgroundColor = BgCard,
             BorderStyle = BorderStyle.None,
             CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-            GridColor = Color.FromArgb(33, 44, 61),
             EnableHeadersVisualStyles = false,
             RowHeadersVisible = false,
             AllowUserToAddRows = false,
@@ -102,10 +147,19 @@ internal static class DarkTheme
             SelectionMode = DataGridViewSelectionMode.FullRowSelect,
             MultiSelect = false,
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            Font = FontBody
+            Font = FontBody,
+            RowTemplate = { Height = 29 }
         };
 
         EnableDoubleBuffering(grid);
+        ApplyThemeToGrid(grid);
+        return grid;
+    }
+
+    public static void ApplyThemeToGrid(DataGridView grid)
+    {
+        grid.BackgroundColor = BgCard;
+        grid.GridColor = GridLine;
 
         grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
         {
@@ -123,21 +177,18 @@ internal static class DarkTheme
         {
             BackColor = BgCard,
             ForeColor = TextPrimary,
-            SelectionBackColor = Color.FromArgb(38, 56, 84),
-            SelectionForeColor = Color.White,
+            SelectionBackColor = GridSelection,
+            SelectionForeColor = TextPrimary,
             Padding = new Padding(6, 3, 6, 3)
         };
         grid.AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
         {
-            BackColor = Color.FromArgb(21, 29, 42),
+            BackColor = GridAltRow,
             ForeColor = TextPrimary,
-            SelectionBackColor = Color.FromArgb(38, 56, 84),
-            SelectionForeColor = Color.White,
+            SelectionBackColor = GridSelection,
+            SelectionForeColor = TextPrimary,
             Padding = new Padding(6, 3, 6, 3)
         };
-        grid.RowTemplate.Height = 29;
-
-        return grid;
     }
 
     public static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
@@ -157,11 +208,11 @@ internal static class DarkTheme
         return path;
     }
 
-    public static Color GetStateAccent(GuardEngineState state, bool isDryRun, bool hasHangOrRescue)
+    public static Color GetStateAccent(GuardEngineState state, bool isDryRun, bool hasHangOrRescue, bool isLearning = false)
     {
         if (hasHangOrRescue) return CoralRed;
         if (state == GuardEngineState.Paused) return SlateGray;
-        if (isDryRun && state == GuardEngineState.Alerted) return SkyCyan;
+        if (isLearning || (isDryRun && state == GuardEngineState.Alerted)) return SkyCyan;
         return state == GuardEngineState.Alerted ? Amber : Emerald;
     }
 }
@@ -180,7 +231,6 @@ internal static partial class TrayIconFactory
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
 
-            // Outer shield polygon
             PointF[] shield =
             [
                 new(16, 2),
@@ -192,11 +242,10 @@ internal static partial class TrayIconFactory
             ];
 
             using var fillBrush = new SolidBrush(Color.FromArgb(235, accentColor));
-            using var borderPen = new Pen(isDryRun ? DarkTheme.SkyCyan : Color.White, 2.0f);
+            using var borderPen = new Pen(isDryRun ? Color.FromArgb(56, 189, 248) : Color.White, 2.0f);
             g.FillPolygon(fillBrush, shield);
             g.DrawPolygon(borderPen, shield);
 
-            // Inner pulse / check glyph
             using var glyphPen = new Pen(Color.FromArgb(15, 20, 28), 2.6f)
             {
                 StartCap = LineCap.Round,

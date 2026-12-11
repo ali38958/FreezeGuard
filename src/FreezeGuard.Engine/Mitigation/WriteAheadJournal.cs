@@ -99,6 +99,7 @@ public sealed class WriteAheadJournal
             }
 
             preMutationStateUpdater(existing);
+            doc.SchemaVersion = JournalDocument.CurrentSchemaVersion;
             doc.OwnerEnginePid = _ownerPid;
             doc.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
@@ -156,7 +157,7 @@ public sealed class WriteAheadJournal
         {
             var doc = new JournalDocument
             {
-                SchemaVersion = 1,
+                SchemaVersion = JournalDocument.CurrentSchemaVersion,
                 OwnerEnginePid = _ownerPid,
                 UpdatedAtUtc = DateTimeOffset.UtcNow,
                 Entries = remainingEntries.ToList()
@@ -173,8 +174,8 @@ public sealed class WriteAheadJournal
         try
         {
             var json = File.ReadAllText(_journalPath, Encoding.UTF8);
-            return JsonSerializer.Deserialize<JournalDocument>(json, JsonOptions)
-                   ?? new JournalDocument { OwnerEnginePid = _ownerPid };
+            var doc = JsonSerializer.Deserialize<JournalDocument>(json, JsonOptions);
+            return NormalizeLoadedDocument(doc);
         }
         catch
         {
@@ -185,8 +186,8 @@ public sealed class WriteAheadJournal
                 try
                 {
                     var json = File.ReadAllText(tmp, Encoding.UTF8);
-                    return JsonSerializer.Deserialize<JournalDocument>(json, JsonOptions)
-                           ?? new JournalDocument { OwnerEnginePid = _ownerPid };
+                    var doc = JsonSerializer.Deserialize<JournalDocument>(json, JsonOptions);
+                    return NormalizeLoadedDocument(doc);
                 }
                 catch
                 {
@@ -194,6 +195,22 @@ public sealed class WriteAheadJournal
             }
             return new JournalDocument { OwnerEnginePid = _ownerPid };
         }
+    }
+
+    private JournalDocument NormalizeLoadedDocument(JournalDocument? doc)
+    {
+        if (doc is null)
+            return new JournalDocument { OwnerEnginePid = _ownerPid };
+
+        if (doc.SchemaVersion <= 0)
+            doc.SchemaVersion = 1;
+
+        // Migrate v1 -> v2 in-memory seamlessly (v2 shares field structure, adds explicit versioning)
+        if (doc.SchemaVersion < JournalDocument.CurrentSchemaVersion)
+            doc.SchemaVersion = JournalDocument.CurrentSchemaVersion;
+
+        doc.Entries ??= [];
+        return doc;
     }
 
     private void WriteDocumentAtomicUnsafe(JournalDocument doc)
